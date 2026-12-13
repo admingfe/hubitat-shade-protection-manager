@@ -386,7 +386,7 @@ test("hot day lowers the blackout further") { app ->
 
 test("every page renders, and accepts the params map the hub passes") { app ->
     setup(app, false)
-    ["mainPage", "shadesPage", "planPage", "logPage", "settingsPage", "floorPage", "sizePage"].each { app."$it"([:]) }
+    ["mainPage", "setupPage", "shadesPage", "planPage", "logPage", "settingsPage", "floorPage", "sizePage"].each { app."$it"([:]) }
     app.windowPage(app.hrefParams["win_1"])
     assert app.rendered.contains("input:w1_wall")
 }
@@ -595,6 +595,95 @@ test("floors and sizes in use cannot be removed; unused ones can") { app ->
     assert app.state.sizes.contains("1")
     app.appButtonHandler("btnSizeRemove_2")
     assert app.state.sizes == ["1"]
+}
+
+// ------------------------------------------------------------------------------------
+// 0.3: quick setup and combining windows
+// ------------------------------------------------------------------------------------
+
+def wizSetup = { app ->
+    app.settings.shades = [new FakeShade(id: "31", displayName: "Kitchen West Shade"), new FakeShade(id: "32", displayName: "Bedroom Shear 1 Shade"),
+                           new FakeShade(id: "33", displayName: "Bedroom BO 1 Shade"), new FakeShade(id: "34", displayName: "Upstairs West BO1")]
+    app.clock = at(2027, 6, 21, 12, 0)
+    app.initialize(); app.persist()
+}
+
+test("window name comes from the shade name without a trailing Shade") { app ->
+    assert app.windowNameFromShade("Kitchen West Shade") == "Kitchen West"
+    assert app.windowNameFromShade("Upstairs West BO1") == "Upstairs West BO1"
+    assert app.windowNameFromShade("Shade") == "Shade"
+}
+
+test("quick setup steps forward and back, and a fresh visit starts at step 1") { app ->
+    wizSetup(app)
+    app.setupPage([step: 1, n: 1])
+    app.appButtonHandler("btnWizNext"); app.appButtonHandler("btnWizNext")
+    app.rendered.clear(); app.setupPage([step: 1, n: 1])        // a redraw keeps the step
+    assert app.wizStep() == 3 && app.rendered.any { it == "input:wiz_floor_31" }
+    app.appButtonHandler("btnWizBack")
+    assert app.wizStep() == 2
+    app.setupPage([step: 1, n: 2])                               // new visit
+    assert app.wizStep() == 1
+    (1..9).each { app.appButtonHandler("btnWizNext") }
+    assert app.wizStep() == 4                                    // never past the last step
+}
+
+test("quick setup: one window per free shade, on its floor with the floor's size, shade in its guessed role") { app ->
+    wizSetup(app)
+    app.settings.wiz_floor_34 = "2"
+    app.appButtonHandler("btnWizCreate"); app.persist()
+    List ws = app.windowsList()
+    assert ws.size() == 4
+    Map k = ws.find { it.name == "Kitchen West" }
+    assert k.floor == "1" && k.size == "1" && k.blackoutId == "31" && !k.sheerId
+    Map s = ws.find { it.name == "Bedroom Shear 1" }
+    assert s.sheerId == "32" && !s.blackoutId
+    Map u = ws.find { it.name == "Upstairs West BO1" }
+    assert u.floor == "2" && u.size == "2" && u.blackoutId == "34"
+    assert !app.settings.containsKey("wiz_floor_34")
+    app.appButtonHandler("btnWizCreate"); app.persist()          // nothing left to add
+    assert app.windowsList().size() == 4
+}
+
+test("quick setup: add a floor, and the walls step lists every window") { app ->
+    wizSetup(app)
+    app.appButtonHandler("btnWizAddFloor")
+    assert app.state.floors == ["1", "2", "3"] && app.settings.f3_name == "Floor 3"
+    app.appButtonHandler("btnWizCreate")
+    app.state.wizStep = 4
+    app.rendered.clear(); app.setupPage([:])
+    app.windowsList().each { assert app.rendered.contains("input:w${it.id}_wall".toString()) && app.rendered.contains("input:w${it.id}_size".toString()) }
+}
+
+test("combine: the other window's shade fills the empty role and that window goes") { app ->
+    wizSetup(app)
+    app.appButtonHandler("btnWizCreate"); app.persist()
+    String bo = app.windowsList().find { it.blackoutId == "33" }.id
+    String sh = app.windowsList().find { it.sheerId == "32" }.id
+    List opts = app.combineOptions(bo).collect { (it as Map).keySet().toList()[0] }
+    assert opts.contains(sh)
+    app.settings["w${bo}_combine".toString()] = sh
+    app.windowPage([id: bo, n: 9]); app.persist()
+    Map w = app.windowFromSettings(bo)
+    assert w.blackoutId == "33" && w.sheerId == "32"
+    assert !app.state.windows.contains(sh)
+    assert app.combineOptions(bo) == []                           // full now
+}
+
+test("combine refuses when the window already has both") { app ->
+    wizSetup(app)
+    app.appButtonHandler("btnWizCreate"); app.persist()
+    String a = app.windowsList().find { it.blackoutId == "31" }.id
+    String b = app.windowsList().find { it.sheerId == "32" }.id
+    app.settings["w${a}_sheer".toString()] = "99"
+    assert app.combineWindows(a, b) != null
+    assert app.state.windows.contains(b)
+}
+
+test("a fresh install opens on quick setup") { app ->
+    app.clock = at(2027, 6, 21, 12, 0)
+    app.mainPage([:])
+    assert app.rendered.contains("page:setupPage")
 }
 
 failures.each { println it }

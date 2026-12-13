@@ -23,7 +23,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.2.0"
+@Field static final String APP_VERSION = "0.3.0"
 @Field static final int MAX_LOG = 100
 @Field static final int OWN_TOLERANCE = 5          // percent: a shade within this of where we put it is still ours
 @Field static final long SETTLE_MS = 3L * 60000L   // a shade has this long to reach a commanded position
@@ -48,6 +48,7 @@ preferences {
     page(name: "shadesPage")
     page(name: "floorPage")
     page(name: "sizePage")
+    page(name: "setupPage")
     page(name: "planPage")
     page(name: "logPage")
     page(name: "settingsPage")
@@ -653,7 +654,7 @@ String floorSvg(List ws, Map sun, Map env) {
 
 def mainPage(params = null) {
     upgradeIfNeeded()
-    if (!settings.shades) return settingsPage()
+    if (!settings.shades) return setupPage([step: 1, n: "first"])
     dynamicPage(name: "mainPage", title: "Shade Protection Manager", install: true, uninstall: true) {
         navRow("mainPage")
         noticeSection()
@@ -667,6 +668,7 @@ def mainPage(params = null) {
             int used = shadeUse().keySet().findAll { shadeById(it as String) }.size()
             href(name: "nav_shadesCount", page: "shadesPage", params: [:], title: "Shades: ${used} of ${total} on windows" + (total - used ? " - <b>${total - used} not used</b>" : ""),
                  description: "Attach shades to windows")
+            href(name: "nav_setup", page: "setupPage", params: [step: 1, n: now()], title: "Quick setup", description: "Pick shades, floors, one window per shade, then walls and sizes")
         }
         List ws = windowsSorted()
         List fl = floorIds()
@@ -718,6 +720,7 @@ List sizeOptions() { sizeIds().collect { String z -> [(z): "${sizeName(z)} (${fm
 def windowPage(params = null) {
     String id = editorTarget(params as Map, "win", "windows", "winSeq")
     if (!id) return mainPage()
+    applyCombine(id)
     String p = "w${id}_"
     dynamicPage(name: "windowPage", title: "Window") {
         navRow("mainPage")
@@ -744,6 +747,8 @@ def windowPage(params = null) {
             input "${p}blackout", "enum", title: "Blackout", options: opts, required: false, submitOnChange: true, width: 6
             input "${p}sheer", "enum", title: "Sheer", options: opts, required: false, submitOnChange: true, width: 6
             if (settings["${p}blackout"] || settings["${p}sheer"]) input "btnSwap_${id}", "button", title: "Swap blackout and sheer"
+            List combo = combineOptions(id)
+            if (combo) input "${p}combine", "enum", title: "Combine with the window that has this window's other shade (that window is removed)", options: combo, required: false, submitOnChange: true
             paragraph "With both, the sheer goes fully down while the sun is on the glass and the blackout lowers just enough to keep the sun within the allowed depth."
         }
         section("Overhang (optional)") {
@@ -955,7 +960,7 @@ def removeWindow(String id) {
     List l = ((state.windows ?: []) as List).findAll { it as String != id }
     state.windows = l
     String p = "w${id}_"
-    ["name", "floor", "wall", "size", "blackout", "sheer", "facing", "facingDeg", "sill", "head", "depth", "ohDepth", "ohGap", "auto"].each { app.removeSetting(p + it) }
+    ["name", "floor", "wall", "size", "combine", "blackout", "sheer", "facing", "facingDeg", "sill", "head", "depth", "ohDepth", "ohGap", "auto"].each { app.removeSetting(p + it) }
     state.winEditing = null
     addLog("app", "Removed window ${id}")
 }
@@ -985,10 +990,183 @@ def swapShades(String id) {
 }
 
 def appButtonHandler(String btn) {
+    if (btn == "btnWizNext") { state.wizStep = wizStep() + 1; return }
+    if (btn == "btnWizBack") { state.wizStep = wizStep() - 1; return }
+    if (btn == "btnWizAddFloor") { addFloorQuick(); return }
+    if (btn == "btnWizCreate") { int n = createWindowsFromShades(); setNotice("Added ${n} window${n == 1 ? '' : 's'}. Next: walls and sizes.", false); return }
     if (btn.startsWith("btnRemove_")) removeWindow(btn.substring("btnRemove_".length()))
     else if (btn.startsWith("btnSwap_")) swapShades(btn.substring("btnSwap_".length()))
     else if (btn.startsWith("btnFloorRemove_")) removeFloor(btn.substring("btnFloorRemove_".length()))
     else if (btn.startsWith("btnSizeRemove_")) removeSize(btn.substring("btnSizeRemove_".length()))
     else if (btn == "btnPlan_today") state.planDate = null
     else if (btn.startsWith("btnPlan_")) state.planDate = "${Instant.ofEpochMilli(now()).atZone(hubZone()).year}-${btn.substring('btnPlan_'.length())}"
+}
+
+// =====================================================================================
+// Quick setup: 1 shades, 2 floors, 3 one window per shade, 4 walls and sizes
+// =====================================================================================
+
+@Field static final List WIZ_STEPS = ["Pick shades", "Floors", "Windows", "Walls and sizes"]
+
+int wizStep() { Math.max(1, Math.min(WIZ_STEPS.size(), (state.wizStep ?: 1) as int)) }
+
+/** A window name from a shade name: "Kitchen West Shade" -> "Kitchen West". */
+String windowNameFromShade(String shade) {
+    String n = (shade ?: "").trim().replaceAll(/(?i)\s+shade$/, "")
+    return n ?: (shade ?: "Window")
+}
+
+/** Shades chosen in Settings that are on no window, sorted naturally. */
+List freeShades() {
+    Map use = shadeUse()
+    return shadesSorted().findAll { !use[it.id as String] }
+}
+
+/**
+ * Step 3: one window per free shade, on the floor picked for it (wiz_floor_<devId>, else the first
+ * floor), with that floor's usual size; the shade goes in the role its name suggests.
+ */
+int createWindowsFromShades() {
+    List fl = floorIds()
+    int made = 0
+    freeShades().each { s ->
+        String devId = s.id as String
+        String floor = (settings["wiz_floor_${devId}"] ?: (fl ? fl[0] : null)) as String
+        app.removeSetting("wiz_floor_${devId}")
+        List l = ((state.windows ?: []) as List).collect { it as String }
+        int seq = ((state.winSeq ?: 0) as int) + 1
+        while (l.contains(seq as String)) seq++
+        state.winSeq = seq
+        String id = seq as String
+        l << id
+        state.windows = l
+        app.updateSetting("w${id}_name", [type: "text", value: windowNameFromShade(s.displayName as String)])
+        if (floor) {
+            app.updateSetting("w${id}_floor", [type: "enum", value: floor])
+            if (settings["f${floor}_size"]) app.updateSetting("w${id}_size", [type: "enum", value: settings["f${floor}_size"] as String])
+        }
+        app.updateSetting("w${id}_${guessRole(s.displayName as String)}", [type: "enum", value: devId])
+        made++
+    }
+    if (made) addLog("app", "Quick setup added ${made} window${made == 1 ? '' : 's'}, one per shade")
+    return made
+}
+
+def addFloorQuick() {
+    List l = floorIds()
+    int seq = ((state.floorSeq ?: 0) as int) + 1
+    while (l.contains(seq as String)) seq++
+    state.floorSeq = seq
+    l << (seq as String)
+    state.floors = l
+    app.updateSetting("f${seq}_name", [type: "text", value: "Floor ${l.size()}"])
+}
+
+def setupPage(params = null) {
+    upgradeIfNeeded()
+    if (params?.n && params.n as String != state.wizKey as String) {   // a fresh visit starts at its step
+        state.wizKey = params.n as String
+        state.wizStep = (params.step ?: 1) as int
+    }
+    int step = wizStep()
+    dynamicPage(name: "setupPage", install: true, title: "Quick setup - step ${step} of ${WIZ_STEPS.size()}: ${WIZ_STEPS[step - 1]}") {
+        navRow("")
+        noticeSection()
+        section {
+            String crumbs = (0..<WIZ_STEPS.size()).collect { int i -> i + 1 == step ? "<b>${i + 1}. ${WIZ_STEPS[i]}</b>" : "${i + 1}. ${WIZ_STEPS[i]}" }.join(" &nbsp;&gt;&nbsp; ")
+            paragraph crumbs
+        }
+        if (step == 1) {
+            section {
+                input "shades", "capability.windowShade", title: "Every shade this app may use (choose them all)", multiple: true, required: false, submitOnChange: true
+                paragraph "${((settings.shades ?: []) as List).size()} chosen."
+            }
+        } else if (step == 2) {
+            section {
+                paragraph "Name your floors and each one's usual window size. Windows you add on a floor start with its size."
+                floorIds().each { String f ->
+                    input "f${f}_name", "text", title: "Floor name", required: false, submitOnChange: true, width: 6
+                    input "f${f}_size", "enum", title: "Usual window size", options: sizeOptions(), required: false, submitOnChange: true, width: 6
+                }
+                input "btnWizAddFloor", "button", title: "+ Add a floor"
+                paragraph "Window sizes (heights of the glass) are under Settings > Window sizes."
+            }
+        } else if (step == 3) {
+            List free = freeShades()
+            section {
+                if (!free) paragraph "Every shade is on a window."
+                else {
+                    paragraph "One window per shade, named after it. Pick each one's floor (blank = ${htmlEscape(floorIds() ? floorName(floorIds()[0]) : 'none')}). Where a window has both a blackout and a sheer, combine the two windows afterwards from either window's page."
+                    free.each { s -> input "wiz_floor_${s.id}", "enum", title: htmlEscape(s.displayName as String), options: floorOptions(), required: false, submitOnChange: true, width: 4 }
+                    input "btnWizCreate", "button", title: "Create ${free.size()} window${free.size() == 1 ? '' : 's'}"
+                }
+            }
+        } else {
+            section("House") {
+                input "houseFront", "enum", title: "Which way the front of the house faces", options: COMPASS, defaultValue: "270", required: false, submitOnChange: true
+                if (settings.houseFront == "custom") input "houseFrontDeg", "decimal", title: "Degrees from north (270 = west)", range: "0..359.99", required: false, submitOnChange: true
+            }
+            List wopts = wallDirections(houseFront()).collect { [(it.key): it.label] } + [["custom": "Exact degrees"]]
+            List zopts = sizeOptions() + [["custom": "Own measurements"]]
+            List ws = windowsSorted()
+            (floorIds() + [null]).each { String fid ->
+                List fws = ws.findAll { fid == null ? !floorIds().contains(it.floor) : it.floor == fid }
+                if (!fws) return
+                section(fid ? floorName(fid) : "No floor") {
+                    fws.each { Map w ->
+                        String p = "w${w.id}_"
+                        input "${p}wall", "enum", title: "<b>${htmlEscape(w.name as String)}</b> wall", options: wopts, required: false, submitOnChange: true, width: 6
+                        input "${p}size", "enum", title: "size", options: zopts, required: false, submitOnChange: true, width: 6
+                        if (settings["${p}wall"] == "custom") input "${p}facingDeg", "decimal", title: "${htmlEscape(w.name as String)}: degrees from north", range: "0..359.99", required: false, submitOnChange: true, width: 6
+                    }
+                }
+            }
+        }
+        section {
+            if (step > 1) input "btnWizBack", "button", title: "Back", width: 3
+            if (step < WIZ_STEPS.size()) input "btnWizNext", "button", title: "Next", width: 3
+            else href(name: "wizDone", page: "mainPage", params: [:], title: "Done", description: "Back to Windows", width: 3)
+        }
+    }
+}
+
+// =====================================================================================
+// Combine two windows (a blackout window and a sheer window that are really one)
+// =====================================================================================
+
+boolean oneShade(Map w) { ((w.blackoutId ? 1 : 0) + (w.sheerId ? 1 : 0)) == 1 }
+
+/** Windows that could be combined into this one: each side has exactly one shade. */
+List combineOptions(String id) {
+    Map me = windowFromSettings(id)
+    if (!oneShade(me)) return []
+    return windowsSorted().findAll { Map w -> w.id != id && oneShade(w) }
+                          .collect { Map w -> [(w.id): "${w.floor ? floorName(w.floor as String) + ' - ' : ''}${w.name}"] }
+}
+
+/**
+ * Move the other window's only shade into this window's empty role, then remove the other window.
+ * Returns null on success, or why it could not.
+ */
+String combineWindows(String keepId, String otherId) {
+    Map keep = windowFromSettings(keepId)
+    Map other = windowFromSettings(otherId)
+    String shade = (other.blackoutId ?: other.sheerId) as String
+    if (!shade) return "${other.name} has no shade."
+    String role = keep.blackoutId ? "sheer" : "blackout"
+    if (keep["${role}Id"]) return "${keep.name} already has a blackout and a sheer."
+    removeWindow(otherId)
+    app.updateSetting("w${keepId}_${role}", [type: "enum", value: shade])
+    addLog(keep.name as String, "combined with ${other.name}; ${shadeName(shade) ?: 'its shade'} is now the ${role}")
+    return null
+}
+
+def applyCombine(String id) {
+    String k = "w${id}_combine"
+    String other = settings[k] as String
+    if (!other) return
+    app.removeSetting(k)
+    String err = combineWindows(id, other)
+    state.winEditing = id
+    setNotice(err ?: "Combined. Use Swap if the blackout and sheer are the wrong way round.", err != null)
 }

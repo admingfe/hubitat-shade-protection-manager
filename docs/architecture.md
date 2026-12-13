@@ -59,6 +59,8 @@ Positions inside the app are percent open (100 = open). Hubitat's `windowShade` 
 
 ## Pages
 
+- **Quick setup** (link on the Windows page; a new install opens on it): 1 pick shades, 2 floors and each floor's usual size, 3 one window per unused shade (named after it, on the floor picked for it, shade in its guessed role), 4 the house direction plus each window's wall and size in one list.
+- **Combining windows:** setup assumes one shade per window. Where a blackout and a sheer share a window, open either window and pick the other in "Combine with": its shade moves into the empty role and the other window is removed.
 - **Windows (main):** sun now, a shades-used count, and per floor a drawing (north up, window labels on their walls, orange when the sun is on the glass, a dashed line toward the sun) and one card per window with its wall, size, shades and what it should do now.
 - **Shades:** shades not on a window, each with a Put on window pick; shades on windows with their role.
 - **Window, Floor, Size** editors; **Plan** (hour by hour for today, Jun 21, Sep 22 or Dec 21, ordered by floor); **Log**; **Settings** (shades, house, floors, sizes, protection, sensors).

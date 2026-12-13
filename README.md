@@ -31,7 +31,8 @@ From your hub's location and the date and time, it works out where the sun is. I
    Click **Import**, then **Save**.
 2. Open **Apps**, click **Add User App**, and choose **Shade Protection Manager**.
 3. In **Settings**, choose your shades and click **Done**.
-4. Add each window. Check the **Plan** page, then turn on **Control automatically** one window at a time.
+4. Follow **Quick setup**: floors, one window per shade, then each window's wall and size. Combine a blackout window and a sheer window that are really one window from either window's page.
+5. Check the **Plan** page, then turn on **Control automatically** one window at a time.
 
 ## Known limits
 
