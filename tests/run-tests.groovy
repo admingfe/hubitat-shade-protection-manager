@@ -64,9 +64,10 @@ abstract class HubitatAppBase extends Script {
     def paragraph(Object t) { rendered << t.toString() }
     Map hrefParams = [:]
     def href(Map m) { rendered << ("href:" + m.title + " | " + (m.description ?: "")); if (m.name) hrefParams[m.name] = m.params }
-    def input(Map m) { rendered << "input:" + m.name }
-    def input(String n, String t) { rendered << "input:" + n }
-    def input(Map m, String n, String t) { rendered << "input:" + n }
+    Map inputs = [:]   // input name -> its options map, so tests can check what was offered
+    def input(Map m) { rendered << "input:" + m.name; inputs[m.name as String] = m }
+    def input(String n, String t) { rendered << "input:" + n; inputs[n] = [type: t] }
+    def input(Map m, String n, String t) { rendered << "input:" + n; inputs[n] = m + [type: t] }
 
     /** Hubitat persists state as JSON between executions. */
     void persist() { state = new JsonSlurper().parseText(JsonOutput.toJson(state)) as Map }
@@ -388,6 +389,17 @@ test("every page renders, and accepts the params map the hub passes") { app ->
     ["mainPage", "planPage", "logPage", "settingsPage"].each { app."$it"([:]) }
     app.windowPage(app.hrefParams["win_1"])
     assert app.rendered.contains("input:w1_facing")
+}
+
+test("shade lists on the window page are alphabetical, ignoring capitals") { app ->
+    setup(app, false)
+    app.settings.shades = [new FakeShade(id: "1", displayName: "Rec Room West"), new FakeShade(id: "2", displayName: "kitchen West"),
+                           new FakeShade(id: "3", displayName: "Bedroom Sheer 2"), new FakeShade(id: "4", displayName: "Bedroom Sheer 10")]
+    app.windowPage(app.hrefParams["win_1"] ?: [id: "1", n: 1])
+    ["w1_blackout", "w1_sheer"].each { n ->
+        List names = app.inputs[n].options.collect { (it as Map).values().toList()[0] }
+        assert names == ["Bedroom Sheer 2", "Bedroom Sheer 10", "kitchen West", "Rec Room West"]
+    }
 }
 
 test("Add a window creates one window per click, not per redraw") { app ->

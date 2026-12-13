@@ -23,7 +23,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.1.0"
+@Field static final String APP_VERSION = "0.1.1"
 @Field static final int MAX_LOG = 100
 @Field static final int OWN_TOLERANCE = 5          // percent: a shade within this of where we put it is still ours
 @Field static final long SETTLE_MS = 3L * 60000L   // a shade has this long to reach a commanded position
@@ -304,6 +304,17 @@ def tick() {
     state.hold = hold
 }
 
+/** Shade choices as [[id: name]], alphabetical ignoring capitals, with numbers in order (2 before 10). */
+List shadeOptions() {
+    List s = new ArrayList((settings.shades ?: []) as List).sort { a, b -> naturalKey(a.displayName as String) <=> naturalKey(b.displayName as String) }
+    return s.collect { [(it.id as String): it.displayName as String] }
+}
+
+/** Lower-cased, with every run of digits zero-padded, so a plain string sort puts 2 before 10. */
+String naturalKey(String s) {
+    return (s ?: "").toLowerCase().replaceAll(/\d+/) { String d -> d.padLeft(8, "0") }
+}
+
 def shadeById(String id) { (settings.shades ?: []).find { it.id as String == id } }
 
 /** Every configured window as a plain map, read from its w<id>_* settings. */
@@ -434,7 +445,7 @@ def windowPage(params = null) {
             input "${p}name", "text", title: "Name (for example: Living room west)", required: false, submitOnChange: true
         }
         section("Shades on this window") {
-            Map opts = (settings.shades ?: []).collectEntries { [(it.id as String): it.displayName] }
+            List opts = shadeOptions()
             input "${p}blackout", "enum", title: "Blackout shade", options: opts, required: false, submitOnChange: true
             input "${p}sheer", "enum", title: "Sheer shade", options: opts, required: false, submitOnChange: true
             paragraph "With both, the sheer goes fully down while the sun is on the glass and the blackout lowers just enough to keep the sun within the allowed depth."

@@ -13,6 +13,6 @@ Read-only spike on the live hub, 2026-12-12:
 - The bedroom windows have both blackout and sheer shades, paired one to one. Other rooms have a single shade per window.
 - Sensors on the hub: several with `temperature` (indoor), and three indoor night lights with `illuminance`. There is no outdoor light sensor, so the cloudy-day option has nothing to use yet.
 - Not yet observed: whether Lutron reports intermediate positions while a shade moves. The app's 3-minute settle time before deciding "moved by hand" covers either case.
-- Hub: app code id 406. An unfinished install (installed app id 333) was created to check that the pages render on the hub.
+- Hub: app code id 406. The live installed app is id 334 (id 333 was an unfinished install made to check the pages render).
 
 Endpoints that work (after logging in): `GET /hub2/devicesList` (device tree; children nested under `children`; `currentStates` holds the attributes) and `GET /device/fullJson/<id>` (commands and capabilities). `/device/eventsJson/<id>` returned `[]`.
