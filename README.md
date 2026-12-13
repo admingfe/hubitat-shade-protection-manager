@@ -22,7 +22,7 @@ From your hub's location and the date and time, it works out where the sun is. I
 ## Requirements
 
 - A Hubitat Elevation hub with its location set (Settings > Location and Mode).
-- Shades whose driver has the Window Shade capability (`setPosition`).
+- Shades whose driver has the Window Shade capability (`setPosition`). Tested with Lutron shades on Hubitat's built-in Lutron integration.
 
 ## Install
 
