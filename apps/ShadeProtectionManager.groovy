@@ -23,7 +23,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.6.0"
+@Field static final String APP_VERSION = "0.7.0"
 @Field static final int MAX_LOG = 100
 @Field static final int OWN_TOLERANCE = 5          // percent: a shade within this of where we put it is still ours
 @Field static final long SETTLE_MS = 3L * 60000L   // a shade has this long to reach a commanded position
@@ -49,6 +49,7 @@ preferences {
     page(name: "shadesPage")
     page(name: "floorPage")
     page(name: "roomPage")
+    page(name: "roomViewPage")
     page(name: "sizePage")
     page(name: "setupPage")
     page(name: "planPage")
@@ -921,54 +922,134 @@ def mainPage(params = null) {
         Map env = envNow()
         section {
             if (!ll) paragraph "<span style='color:#b00'>The hub has no location. Set it in Settings > Location and Mode, then come back.</span>"
-            if (!modeAllowed()) paragraph "<span style='color:#b00'><b>Paused:</b> the mode is ${htmlEscape(location.mode as String)}, so no shade moves until it is one of: ${htmlEscape(([] + (settings.activeModes instanceof Collection ? settings.activeModes : [settings.activeModes])).join(', '))}.</span>"
-            else paragraph (sun.alt > 0 ? "Sun now: ${compassName(sun.az as double)} (${Math.round(sun.az as double)}), ${Math.round(sun.alt as double)} degrees above the horizon." : "The sun is down.")
-            int total = ((settings.shades ?: []) as List).size()
-            int used = shadeUse().keySet().findAll { shadeById(it as String) }.size()
-            href(name: "nav_shadesCount", page: "shadesPage", params: [:], title: "Shades: ${used} of ${total} on windows" + (total - used ? " - <b>${total - used} not used</b>" : ""),
-                 description: "Attach shades to windows")
-            href(name: "nav_setup", page: "setupPage", params: [step: 1, n: now()], title: "Quick setup", description: "Pick shades, floors, one window per shade, then walls and sizes")
-            input "btnAllAuto", "button", title: "Automatic for every window", width: 6
-            input "btnAllPreview", "button", title: "Preview only for every window", width: 6
-            if (settings.openBeforeSunset) {
-                Long eo = ll ? nextEveningOpen(now()) : null
-                paragraph "Every automatic shade will open before sunset at " +
-                    (eo ? Instant.ofEpochMilli(eo).atZone(hubZone()).format(DateTimeFormatter.ofPattern("h:mm a")) : "(needs the hub's location)") + "."
-                input "btnEveningOff", "button", title: "Stop opening before sunset", width: 6
-            } else {
-                input "btnEveningOn", "button", title: "Open every shade before sunset", width: 6
-            }
+            paragraph statusLine(ll, sun)
         }
         List ws = windowsSorted()
         List fl = floorIds()
         (fl + [null]).each { String fid ->
             List fws = ws.findAll { fid == null ? !fl.contains(it.floor) : it.floor == fid }
             List rooms = fid ? roomsOn(fid) : []
-            rooms.each { String r ->
-                List rws = fws.findAll { it.room == r }
-                String rn = roomName(r)
-                section("${floorName(fid)}: ${rn}") {
-                    if (rws) paragraph floorSvg(rws.collect { it + [name: shortLabel(it.name as String, rn)] }, sun, env)
-                    rws.each { Map w ->
-                        href(name: "win_${w.id}", page: "windowPage", params: [id: w.id, n: now()], width: 4,
-                             title: "<b>${htmlEscape(shortLabel(w.name as String, rn))}</b>", description: windowSummary(w, sun, env))
-                    }
-                    href(name: "win_new_r${r}", page: "windowPage", params: [id: "new", n: now(), floor: fid, room: r], width: 4,
-                         title: "+ Add a window here", description: rws ? "" : "No windows in this room yet.")
-                }
-            }
             List loose = fws.findAll { !it.room }
             if (fid == null && !loose) return
-            if (rooms && !loose) return
-            section(fid ? (rooms ? "${floorName(fid)}: other windows" : floorName(fid)) : "No floor") {
-                if (loose) paragraph floorSvg(loose, sun, env)
-                loose.each { Map w ->
-                    href(name: "win_${w.id}", page: "windowPage", params: [id: w.id, n: now()], width: 4,
-                         title: "<b>${htmlEscape(w.name as String)}</b>", description: windowSummary(w, sun, env))
+            section(fid ? floorName(fid) : "No floor") {
+                rooms.each { String r ->
+                    String rn = roomName(r)
+                    List rws = fws.findAll { it.room == r }
+                    href(name: "room_view_${r}", page: "roomViewPage", params: [room: r], title: "<b>${htmlEscape(rn)}</b>",
+                         description: rws ? rws.collect { windowChip(it as Map, shortLabel(it.name as String, rn), sun, env) }.join("") : "No windows yet")
                 }
-                if (fid) href(name: "win_new_${fid}", page: "windowPage", params: [id: "new", n: now(), floor: fid], width: 4,
-                              title: "+ Add a window here", description: loose ? "" : "No windows on this floor yet.")
+                if (loose) href(name: "room_view_f${fid ?: 'none'}", page: "roomViewPage", params: [floor: fid ?: "none"], title: rooms ? "<b>Other windows</b>" : "<b>Windows</b>",
+                                description: loose.collect { windowChip(it as Map, it.name as String, sun, env) }.join(""))
+                if (fid && !rooms && !loose) href(name: "win_new_${fid}", page: "windowPage", params: [id: "new", n: now(), floor: fid], title: "+ Add a window here", description: "No windows on this floor yet.")
             }
+        }
+        section {
+            paragraph "<span style='font-size:85%;opacity:.75'>Each icon is a shade: the dark part is how far it is closed now (blackout dark, sheer light); the orange tick is where the sun calls for it. " +
+                      "Orange border = sun on the glass. Faded = preview only. Tap a room for its drawing and windows.</span>"
+            int total = ((settings.shades ?: []) as List).size()
+            int used = shadeUse().keySet().findAll { shadeById(it as String) }.size()
+            href(name: "nav_shadesCount", page: "shadesPage", params: [:], width: 6, title: "Shades: ${used} of ${total} on windows" + (total - used ? " - <b>${total - used} not used</b>" : ""),
+                 description: "Attach shades to windows")
+            href(name: "nav_setup", page: "setupPage", params: [step: 1, n: now()], width: 6, title: "Quick setup", description: "Pick shades, floors, one window per shade, then walls and sizes")
+            input "btnAllAuto", "button", title: "Automatic for every window", width: 4
+            input "btnAllPreview", "button", title: "Preview only for every window", width: 4
+            if (settings.openBeforeSunset) input "btnEveningOff", "button", title: "Stop opening before sunset", width: 4
+            else input "btnEveningOn", "button", title: "Open every shade before sunset", width: 4
+        }
+    }
+}
+
+/** One line: mode (or paused), the sun, and what happens next. */
+String statusLine(Map ll, Map sun) {
+    List parts = []
+    String t = Instant.ofEpochMilli(now()).atZone(hubZone()).format(DateTimeFormatter.ofPattern("h:mm a"))
+    if (!modeAllowed()) {
+        List am = settings.activeModes instanceof Collection ? (settings.activeModes as List) : [settings.activeModes]
+        parts << "<span style='color:#b00'><b>Paused</b>: mode is ${htmlEscape(location.mode as String)} (moves only in ${htmlEscape(am.join(', '))})</span>"
+    } else parts << "<b>Active</b>" + (location.mode ? " (${htmlEscape(location.mode as String)})" : "")
+    parts << t
+    if (ll) parts << ((sun.alt as double) > 0 ? "sun ${compassName(sun.az as double)} ${Math.round(sun.az as double)}, ${Math.round(sun.alt as double)}&deg; up" : "sun down")
+    if (settings.openBeforeSunset && ll && modeAllowed()) {
+        Long eo = nextEveningOpen(now())
+        if (eo) parts << "opens before sunset at ${Instant.ofEpochMilli(eo).atZone(hubZone()).format(DateTimeFormatter.ofPattern('h:mm a'))}"
+    }
+    int held = ((state.hold ?: [:]) as Map).count { k, v -> (v as long) > now() } as int
+    if (held) parts << "${held} shade${held == 1 ? '' : 's'} on hold"
+    return parts.join(" &middot; ")
+}
+
+/** A small shade icon: the closed part filled from the top, and an orange tick at the target. */
+String shadeIcon(Integer open, Integer target, String kind) {
+    int h = 22, w = 12
+    StringBuilder sb = new StringBuilder("<svg width='${w + 6}' height='${h + 2}' viewBox='-3 -1 ${w + 6} ${h + 2}' style='vertical-align:middle'>")
+    sb.append("<rect x='0' y='0' width='${w}' height='${h}' fill='#f4f4f4' stroke='#889'/>")
+    if (open != null) {
+        int fh = (int) Math.round(h * (100 - Math.max(0, Math.min(100, open))) / 100.0d)
+        if (fh > 0) sb.append("<rect x='0' y='0' width='${w}' height='${fh}' fill='${kind == 'blackout' ? '#3b4252' : '#7f9fc4'}' stroke='#889'/>")
+    } else sb.append("<text x='${(int) (w / 2)}' y='15' text-anchor='middle' font-size='11'>?</text>")
+    if (target != null) {
+        int ty = (int) Math.round(h * (100 - target) / 100.0d)
+        sb.append("<line x1='-3' y1='${ty}' x2='${w + 3}' y2='${ty}' stroke='#f0a020' stroke-width='2'/>")
+    }
+    sb.append("</svg>")
+    return sb.toString()
+}
+
+/** One window on the overview: its label, an icon per shade, percent open now, and badges. */
+String windowChip(Map w, String label, Map sun, Map env) {
+    Map plan = w.facing != null ? planWindow(w, sun, env) : [onGlass: false]
+    boolean lit = plan.onGlass as boolean
+    List icons = [], pcts = []
+    Long holdTo = null
+    [[w.blackoutId, "blackout", plan.blackout], [w.sheerId, "sheer", plan.sheer]].each { row ->
+        String devId = row[0] as String
+        if (!devId) return
+        def dev = shadeById(devId)
+        Integer cur = dev ? toOpenPct(dev.currentValue("position")) : null
+        icons << shadeIcon(cur, row[2] as Integer, row[1] as String)
+        pcts << (cur == null ? "?" : "${cur}")
+        Long h = (state.hold ?: [:])[devId] as Long
+        if (h != null && h > now()) holdTo = holdTo == null ? h : Math.max(holdTo, h)
+    }
+    List badges = []
+    if (w.facing == null) badges << "<span style='color:#b00'>needs a wall</span>"
+    if (!icons) badges << "<span style='color:#b00'>no shades</span>"
+    if (holdTo) badges << "held to ${Instant.ofEpochMilli(holdTo).atZone(hubZone()).format(DateTimeFormatter.ofPattern('h:mm a'))}"
+    if (!w.auto) badges << "preview"
+    String style = "display:inline-block;margin:3px 8px 3px 0;padding:3px 7px;border-radius:7px;white-space:nowrap;" +
+                   "border:2px solid ${lit ? '#f0a020' : '#8888'};background:${lit ? 'rgba(240,160,32,.14)' : 'transparent'};${w.auto ? '' : 'opacity:.55;'}"
+    return "<span style='${style}'><b>${htmlEscape(label)}</b> " + icons.join("") +
+           (pcts ? " <span style='font-size:85%'>${pcts.join('/')}%</span>" : "") +
+           (badges ? " <span style='font-size:80%;opacity:.75'>${badges.join(', ')}</span>" : "") + "</span>"
+}
+
+/** One room (or a floor's windows without a room): its drawing and a card per window. */
+def roomViewPage(params = null) {
+    if (params?.room) { state.viewRoom = params.room as String; state.viewFloor = null }
+    else if (params?.floor) { state.viewFloor = params.floor as String; state.viewRoom = null }
+    String r = state.viewRoom as String
+    if (r && !roomIds().contains(r)) r = null
+    String f = r ? roomFloor(r) : state.viewFloor as String
+    if (!r && !f) return mainPage()
+    String rn = r ? roomName(r) : null
+    Map sun = sunNow()
+    Map env = envNow()
+    List rws = windowsSorted().findAll { r ? it.room == r : (!it.room && (f == "none" ? !floorIds().contains(it.floor) : it.floor == f)) }
+    String title = r ? "${floorIds().contains(f) ? floorName(f) + ': ' : ''}${rn}" : (f == "none" ? "Windows with no floor" : "${floorName(f)}: other windows")
+    dynamicPage(name: "roomViewPage", title: title) {
+        navRow("mainPage")
+        noticeSection()
+        section {
+            if (rws) paragraph floorSvg(rws.collect { it + [name: r ? shortLabel(it.name as String, rn) : it.name] }, sun, env)
+            rws.each { Map w ->
+                href(name: "win_${w.id}", page: "windowPage", params: [id: w.id, n: now()], width: 4,
+                     title: "<b>${htmlEscape(r ? shortLabel(w.name as String, rn) : w.name as String)}</b>", description: windowSummary(w, sun, env))
+            }
+            if (r) href(name: "win_new_r${r}", page: "windowPage", params: [id: "new", n: now(), floor: f, room: r], width: 4,
+                        title: "+ Add a window here", description: rws ? "" : "No windows in this room yet.")
+            else if (f != "none") href(name: "win_new_${f}", page: "windowPage", params: [id: "new", n: now(), floor: f], width: 4,
+                                       title: "+ Add a window here", description: "")
+            if (r) href(name: "room_${r}", page: "roomPage", params: [id: r, n: now()], width: 4, title: "Edit room", description: "Name, floor")
         }
     }
 }

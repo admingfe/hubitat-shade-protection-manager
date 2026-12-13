@@ -388,7 +388,8 @@ test("hot day lowers the blackout further") { app ->
 
 test("every page renders, and accepts the params map the hub passes") { app ->
     setup(app, false)
-    ["mainPage", "setupPage", "shadesPage", "planPage", "logPage", "settingsPage", "floorPage", "sizePage", "roomPage"].each { app."$it"([:]) }
+    ["mainPage", "setupPage", "shadesPage", "planPage", "logPage", "settingsPage", "floorPage", "sizePage", "roomPage", "roomViewPage"].each { app."$it"([:]) }
+    app.roomViewPage(app.hrefParams["room_view_f1"])
     app.windowPage(app.hrefParams["win_1"])
     assert app.rendered.contains("input:w1_wall")
 }
@@ -406,7 +407,7 @@ test("shade lists on the window page are alphabetical, ignoring capitals") { app
 
 test("Add a window creates one window per click, not per redraw") { app ->
     setup(app, false)
-    app.mainPage([:])
+    app.roomViewPage([floor: "1"])
     Map p = app.hrefParams["win_new_1"]
     app.windowPage(p); app.persist()
     app.windowPage(p); app.persist()
@@ -563,6 +564,8 @@ test("main page draws each floor with its windows, names escaped") { app ->
     setup(app, false)
     app.settings.w1_name = "<West> & co"
     app.rendered.clear(); app.mainPage([:])
+    assert app.rendered.any { it.contains("&lt;West&gt; &amp; co") } && !app.rendered.any { it.contains("<West>") }
+    app.rendered.clear(); app.roomViewPage([floor: "1"])
     String svg = app.rendered.find { it.startsWith("<svg") }
     assert svg && svg.contains("&lt;West")
     assert !svg.contains("<West>")
@@ -583,6 +586,8 @@ test("a window missing its wall or shades says so on its card") { app ->
     app.state.windows = ["1", "2"]
     app.settings.w2_floor = "1"
     app.rendered.clear(); app.mainPage([:])
+    assert app.rendered.any { it.contains("needs a wall") && it.contains("no shades") }
+    app.rendered.clear(); app.roomViewPage([floor: "1"])
     assert app.rendered.any { it.contains("Needs a wall") && it.contains("No shades") }
 }
 
@@ -801,7 +806,7 @@ test("0.4.1: main page buttons turn open-before-sunset on and off, schedule it, 
     assert app.state.log.any { it.msg.contains("before sunset") && it.msg.contains("on") }
     app.rendered.clear(); app.mainPage([:])
     assert app.rendered.contains("input:btnEveningOff")
-    assert app.rendered.any { it.toString().contains("open before sunset at 7:5") }
+    assert app.rendered.any { it.toString().contains("opens before sunset at 7:5") }
     app.appButtonHandler("btnEveningOff")
     assert app.settings.openBeforeSunset == false
     assert !app.scheduled.any { it.handler == "openForEvening" }
@@ -917,16 +922,22 @@ test("0.5: main page has a section per room, with short labels in the drawing an
     String den = app.windowFromSettings("1").room
     app.settings["r${den}_name"] = "Den Room"
     app.rendered.clear(); app.mainPage([:])
+    assert app.rendered.any { it.startsWith("href:<b>Den Room</b>") && it.contains("<b>North</b>") && it.contains("<b>West</b>") }
+    assert app.hrefParams["room_view_${den}"] == [room: den]
+    app.rendered.clear(); app.roomViewPage(app.hrefParams["room_view_${den}"])
     assert app.rendered.any { it.startsWith("href:<b>North</b>") }
-    assert app.rendered.any { it.startsWith("href:<b>Window 1</b>") }
-    String svg = app.rendered.findAll { it.startsWith("<svg") }.find { it.contains(">North<") }
+    String svg = app.rendered.find { it.startsWith("<svg") }
     assert svg && svg.contains(">West<") && !svg.contains("Lounge")
     assert app.hrefParams["win_new_r${den}"]
+    String bed = app.windowFromSettings("6").room
+    app.rendered.clear(); app.roomViewPage([room: bed])
+    assert app.rendered.any { it.startsWith("href:<b>Window 1</b>") }
 }
 
 test("0.5: Add a window in a room puts it in that room, on its floor, with the floor's usual size") { app ->
     roomSetup(app)
     String r = app.windowFromSettings("6").room
+    app.roomViewPage([room: r])
     app.windowPage(app.hrefParams["win_new_r${r}"]); app.persist()
     String id = app.state.windows[-1]
     assert app.settings["w${id}_room"] == r
@@ -1034,6 +1045,36 @@ test("0.6: a position the app last saw hours ago (overnight, or while away) is n
     app.clock = app.clock + 14 * 3600000L                      // next morning
     app.tick(); app.persist()
     assert !app.state.log.any { it.msg.contains("by hand") }
+}
+
+test("0.7: overview chips show each shade's live position, the target tick, sun, hold and preview") { app ->
+    Map d = setup(app, true)                                   // 5 PM June: sun on the west glass, both lowered
+    d.b.pos = 30; d.s.pos = 0
+    app.state.hold = ["11": app.clock + 3600000L]
+    String chip = app.windowChip(app.windowFromSettings("1"), "West", app.sunNow(), app.envNow())
+    assert chip.contains("<b>West</b>") && chip.contains("30/0%")
+    assert chip.contains("#f0a020")                            // sun on the glass, and a target tick
+    assert chip.contains("held to 6:00 PM")
+    assert !chip.contains("preview")
+    app.settings.w1_auto = false
+    assert app.windowChip(app.windowFromSettings("1"), "West", app.sunNow(), app.envNow()).contains("preview")
+}
+
+test("0.7: a shade icon fills the closed part from the top; no target, no tick") { app ->
+    String half = app.shadeIcon(50, null, "blackout")
+    assert half.contains("height='11' fill='#3b4252'") && !half.contains("<line")
+    String open = app.shadeIcon(100, 40, "sheer")
+    assert !open.contains("fill='#7f9fc4'") && open.contains("<line")
+}
+
+test("0.7: status line says paused, the time, the sun, and the next opening") { app ->
+    setup(app, false)
+    app.settings.openBeforeSunset = true
+    String line = app.statusLine(app.hubLatLon(), app.sunNow())
+    assert line.contains("Active") && line.contains("5:00 PM") && line.contains("opens before sunset")
+    app.settings.activeModes = ["Home"]; app.location.mode = "Away"
+    line = app.statusLine(app.hubLatLon(), app.sunNow())
+    assert line.contains("Paused") && !line.contains("opens before sunset")
 }
 
 failures.each { println it }
