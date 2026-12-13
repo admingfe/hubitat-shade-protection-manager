@@ -27,7 +27,7 @@ abstract class HubitatAppBase extends Script {
     List scheduled = []
     List subscriptions = []
     List rendered = []
-    Map location = [timeZone: TimeZone.getTimeZone("America/Los_Angeles"), latitude: 34.0522, longitude: -118.2437]
+    Map location = [timeZone: TimeZone.getTimeZone("America/Los_Angeles"), latitude: 34.0522, longitude: -118.2437, mode: "Home"]
     Map log = [
         debug: { m -> logs << "DEBUG " + m },
         info : { m -> logs << "INFO " + m },
@@ -335,7 +335,7 @@ test("the blackout lowers further as the afternoon goes on, then reopens after t
 test("same day: reopens when the sun leaves the glass") { app ->
     Map d = setup(app, true)
     app.settings.w1_wall = "2"       // east wall (house front 270 + 180): morning sun, behind the wall after midday
-    d.b.pos = 100; d.s.pos = 100; app.state.own = [:]
+    d.b.pos = 100; d.s.pos = 100; app.state.own = [:]; app.state.seen = [:]
     app.clock = at(2027, 6, 22, 8, 0); app.tick(); app.persist()
     assert d.b.pos < 100 && d.s.pos == 0
     app.clock = at(2027, 6, 22, 14, 0); app.tick(); app.persist()
@@ -745,7 +745,7 @@ test("0.4: one button turns automatic on (or off) for every window") { app ->
 test("a window with no wall is never moved (it must not be treated as facing north)") { app ->
     Map d = setup(app, true)
     d.b.commands.clear(); d.s.commands.clear()
-    d.b.pos = 100; d.s.pos = 100; app.state.own = [:]
+    d.b.pos = 100; d.s.pos = 100; app.state.own = [:]; app.state.seen = [:]
     app.settings.remove("w1_wall"); app.settings.remove("w1_facing")
     app.clock = at(2027, 6, 22, 6, 30)                     // early sun from the north-east
     app.tick()
@@ -956,6 +956,84 @@ test("0.5: room page and window page render; the window page offers rooms") { ap
     app.windowPage([id: "1", n: 99])
     assert app.inputs["w1_room"].options.any { (it as Map).containsKey(r) }
     assert !app.rendered.contains("input:w1_floor")
+}
+
+test("0.5.1: a shade the app never moved, opened by a person, is left alone for the hold, then protected again") { app ->
+    Map d = setup(app, false)
+    d.b.pos = 0; d.s.pos = 0
+    app.tick(); app.persist()                                  // the app sees both closed
+    app.settings.w1_auto = true
+    d.s.pos = 100                                              // someone opens the sheer
+    app.clock = app.clock + 15 * 60000L; app.tick(); app.persist()
+    assert d.s.commands == []
+    assert app.state.log.any { it.msg.contains("sheer moved by hand") }
+    app.clock = app.clock + 60 * 60000L; app.tick(); app.persist()
+    assert d.s.commands == []                                  // still inside the 2 hour hold
+    app.clock = app.clock + 61 * 60000L; app.tick(); app.persist()
+    assert d.s.commands == [0]                                 // hold over: sun still on the glass
+}
+
+test("0.5.1: the first look at a shade, and the app's own moves while they travel, are not hand moves") { app ->
+    Map d = setup(app, true)                                   // first tick lowers both
+    assert d.s.commands == [0]
+    d.s.pos = 60                                               // still travelling down a minute later
+    app.clock = app.clock + 60000L; app.tick(); app.persist()
+    assert !app.state.log.any { it.msg.contains("by hand") }
+    d.s.pos = 0
+    app.clock = app.clock + 15 * 60000L; app.tick(); app.persist()
+    assert !app.state.log.any { it.msg.contains("by hand") }
+}
+
+test("0.6: only moves shades in the chosen modes; logs pausing and resuming once each") { app ->
+    Map d = setup(app, false)
+    app.settings.activeModes = ["Home"]
+    app.settings.w1_auto = true
+    app.location.mode = "Away"
+    app.tick(); app.tick(); app.persist()
+    assert d.b.commands == [] && d.s.commands == []
+    assert app.state.log.count { it.msg.contains("Paused") && it.msg.contains("Away") } == 1
+    app.location.mode = "Home"
+    app.clock = app.clock + 15 * 60000L; app.modeHandler([value: "Home"]); app.persist()
+    assert d.s.commands == [0]
+    assert app.state.log.any { it.msg.contains("Resumed") }
+}
+
+test("0.6: no modes chosen means every mode; a single chosen mode may come as a string") { app ->
+    Map d = setup(app, true)
+    assert d.s.commands == [0]
+    app.settings.activeModes = "Home"
+    app.location.mode = "Home"
+    assert app.modeAllowed()
+    app.location.mode = "Away"
+    assert !app.modeAllowed()
+}
+
+test("0.6: the evening opening is skipped away from home, and still set for tomorrow") { app ->
+    Map d = setup(app, true)
+    app.settings.activeModes = ["Home"]
+    app.settings.openBeforeSunset = true
+    app.location.mode = "Away"
+    app.clock = app.sunsetMs(LAT, LON, app.clock, LA) - 10 * 60000L
+    d.b.commands.clear(); d.s.commands.clear()
+    app.openForEvening(); app.persist()
+    assert d.b.commands == [] && d.s.commands == []
+    assert app.scheduled.find { it.handler == "openForEvening" }.at > app.clock + 20 * 3600000L
+}
+
+test("0.6: a mode change runs the loop at once") { app ->
+    setup(app, false)
+    assert app.subscriptions.any { it[1] == "mode" && it[2] == "modeHandler" }
+}
+
+test("0.6: a position the app last saw hours ago (overnight, or while away) is not a hand move") { app ->
+    Map d = setup(app, false)
+    app.settings.w1_auto = false
+    app.tick(); app.persist()                                  // sees both open at 5 PM
+    app.settings.w1_auto = true
+    d.s.pos = 0                                                // a night rule closes it
+    app.clock = app.clock + 14 * 3600000L                      // next morning
+    app.tick(); app.persist()
+    assert !app.state.log.any { it.msg.contains("by hand") }
 }
 
 failures.each { println it }

@@ -29,7 +29,7 @@ Direct sun fades fabric and wood and heats the room. The app keeps the patch of 
 
 For each shade of each window:
 
-1. **Hand moves.** If the app positioned the shade, at least 3 minutes ago, and it is now more than 5% away from that, someone moved it. The app leaves it alone for the hold time (default 2 hours) and logs it.
+1. **Hand moves.** If the app positioned the shade, at least 3 minutes ago, and it is now more than 5% away from that, someone moved it. Since 0.5.1 the same goes for a shade the app does not own: `state.seen` keeps each shade's position from the last tick, and a change of more than 5% since then (not counting the first look, or a move the app sent less than 3 minutes ago) is a hand move. The app leaves it alone for the hold time (default 2 hours) and logs it. A night rule that closes everything counts too; its hold is over by the time the sun matters.
 2. **Ownership.** The app owns a shade it positioned today that is still where it put it. It may raise or lower an owned shade. A shade it does not own it may only lower: it never opens a shade someone closed (a bedroom in the morning, for example).
 3. **No sun on the glass.** It opens a shade only if it owns it, which means it lowered that shade today. Otherwise it leaves the shade alone. Nights are never touched.
 4. **Small changes are skipped.** A move happens only when the change is at least the threshold (default 10%), or the target is fully open or fully closed.
@@ -57,6 +57,7 @@ Positions inside the app are percent open (100 = open). Hubitat's `windowShade` 
 - Which shades are in use is worked out from the window settings; nothing else records it.
 - `state.own`: device id -> `[pos, t, day]`, where the app last put each shade.
 - `state.hold`: device id -> time until which a hand-moved shade is left alone.
+- `state.seen`: device id -> [pos, t, cmd]: the position at the last tick, or the one the app last sent (cmd).
 - `state.log`: the last 100 moves.
 
 ## Pages

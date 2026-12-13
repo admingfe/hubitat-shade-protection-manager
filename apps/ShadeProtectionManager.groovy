@@ -11,8 +11,8 @@
  * Rules (see docs/architecture.md):
  *  - Positions inside the app are "percent open": 100 = fully open, 0 = fully closed.
  *  - Nothing moves until a window's "Control automatically" is on; until then the app only previews.
- *  - The app only raises a shade it lowered itself today. A shade someone moved by hand is left
- *    alone for the hold time.
+ *  - The app only raises a shade it lowered itself today. Any shade someone moves by hand (or
+ *    another rule moves) is left alone for the hold time, whether or not the app moved it before.
  *  - The home's latitude and longitude come from the hub at run time and are never stored.
  */
 
@@ -23,10 +23,11 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.5.0"
+@Field static final String APP_VERSION = "0.6.0"
 @Field static final int MAX_LOG = 100
 @Field static final int OWN_TOLERANCE = 5          // percent: a shade within this of where we put it is still ours
 @Field static final long SETTLE_MS = 3L * 60000L   // a shade has this long to reach a commanded position
+@Field static final long SEEN_MAX_MS = 60L * 60000L // a position seen longer ago than this says nothing about who moved it
 @Field static final Map COMPASS = ["0": "N (0)", "45": "NE (45)", "90": "E (90)", "135": "SE (135)", "180": "S (180)",
                                    "225": "SW (225)", "270": "W (270)", "315": "NW (315)", "custom": "Exact degrees"]
 
@@ -259,11 +260,33 @@ def initialize() {
     renameAutoNamedWindows()
     if (state.rooms == null) { state.rooms = []; makeRoomsFromNames() }
     subscribe(location, "systemStart", "systemStartHandler")
+    subscribe(location, "mode", "modeHandler")
     runEvery15Minutes("tick")
     tick()
 }
 
 def systemStartHandler(evt) { scheduleEveningOpen(); tick() }
+def modeHandler(evt) { tick() }
+
+/** True when the hub's mode is one the app may move shades in (no modes chosen = every mode). */
+boolean modeAllowed() {
+    def m = settings.activeModes
+    if (!m) return true
+    List l = m instanceof Collection ? (m as List).collect { it as String } : [m as String]
+    // The hub may store chosen modes by name or by id; accept either.
+    def cm = null
+    try { cm = location.currentMode } catch (ignored) { }
+    return l.contains(location.mode as String) || (cm?.id != null && l.contains(cm.id as String))
+}
+
+/** Log once when the mode pauses or resumes the app. Returns true when it may move shades. */
+boolean checkMode() {
+    boolean ok = modeAllowed()
+    if (!ok && !state.paused) addLog("app", "Paused: mode is ${location.mode}")
+    if (ok && state.paused) addLog("app", "Resumed: mode is ${location.mode}")
+    state.paused = !ok
+    return ok
+}
 
 /**
  * Shades taken out of Settings: drop them from their windows, and remove a window whose every
@@ -330,6 +353,7 @@ int toDevicePos(int openPct) { settings.invertPosition ? 100 - openPct : openPct
 def tick() {
     if (state.initVersion != APP_VERSION) { initialize(); return }
     pruneRemovedShades()
+    if (!checkMode()) return
     Map ll = hubLatLon()
     if (!ll) { logDebug("No location on the hub; nothing to do."); return }
     long t = now()
@@ -342,6 +366,7 @@ def tick() {
     }
     Map own = state.own ?: [:]
     Map hold = state.hold ?: [:]
+    Map seen = state.seen ?: [:]
     windowsList().each { Map w ->
         if (w.facing == null) return       // no wall yet: its direction is unknown, so never move it
         Map plan = planWindow(w, sun, env)
@@ -357,12 +382,17 @@ def tick() {
                 own.remove(devId)
                 o = null
                 addLog(w.name as String, "${row[1]} moved by hand to ${cur}% open; leaving it for ${holdMinutes()} minutes")
+            } else if (w.auto && changedElsewhere(o, seen[devId] as Map, cur, today, t)) {
+                hold[devId] = t + holdMinutes() * 60000L
+                addLog(w.name as String, "${row[1]} moved by hand to ${cur}% open; leaving it for ${holdMinutes()} minutes")
             }
+            seen[devId] = [pos: cur, t: t]
             Integer target = row[2] as Integer
             Integer move = decideMove(target, cur, o, today, hold[devId] as Long, t, moveThreshold())
             if (move == null) return
             if (!w.auto) { logDebug("Preview ${w.name} ${row[1]}: would move ${cur}% -> ${move}%"); return }
             dev.setPosition(toDevicePos(move))
+            seen[devId] = [pos: move, t: t, cmd: true]
             if (move == 100 && target == null) own.remove(devId)
             else own[devId] = [pos: move, t: t, day: today]
             addLog(w.name as String, "${row[1]} ${cur}% -> ${move}% open (sun ${Math.round(sun.az as double)}°, ${Math.round(sun.alt as double)}° up${env.hot ? ', hot' : ''})")
@@ -371,6 +401,19 @@ def tick() {
     hold.keySet().toList().each { k -> if ((hold[k] as long) <= t) hold.remove(k) }
     state.own = own
     state.hold = hold
+    state.seen = seen
+}
+
+/**
+ * True when a shade the app does not own today has moved since the app last looked at it.
+ * The first look, and a move the app itself sent that may still be travelling, do not count.
+ */
+boolean changedElsewhere(Map own, Map seen, int current, String today, long nowMs) {
+    if (own != null && own.day == today) return false          // owned: movedByHand covers it
+    if (seen == null) return false
+    if (nowMs - ((seen.t ?: 0) as long) > SEEN_MAX_MS) return false   // not watched since: cannot tell who moved it
+    if (seen.cmd && nowMs - ((seen.t ?: 0) as long) < SETTLE_MS) return false
+    return Math.abs(((seen.pos ?: 0) as int) - current) > OWN_TOLERANCE
 }
 
 
@@ -559,7 +602,9 @@ def setEveningOpen(boolean on) {
 /** Open every shade of every automatic window before sunset, then wait for tomorrow. */
 def openForEvening() {
     if (!settings.openBeforeSunset) return
+    if (!checkMode()) { scheduleEveningOpen(); return }
     Map own = state.own ?: [:]
+    Map seen = state.seen ?: [:]
     windowsList().findAll { it.auto }.each { Map w ->
         [[w.blackoutId, "blackout"], [w.sheerId, "sheer"]].each { row ->
             String devId = row[0] as String
@@ -569,10 +614,12 @@ def openForEvening() {
             int cur = toOpenPct(dev.currentValue("position"))
             if (cur >= 100) return
             dev.setPosition(toDevicePos(100))
+            seen[devId] = [pos: 100, t: now(), cmd: true]
             addLog(w.name as String, "${row[1]} ${cur}% -> 100% open (before sunset)")
         }
     }
     state.own = own
+    state.seen = seen
     scheduleEveningOpen()
 }
 
@@ -874,6 +921,7 @@ def mainPage(params = null) {
         Map env = envNow()
         section {
             if (!ll) paragraph "<span style='color:#b00'>The hub has no location. Set it in Settings > Location and Mode, then come back.</span>"
+            if (!modeAllowed()) paragraph "<span style='color:#b00'><b>Paused:</b> the mode is ${htmlEscape(location.mode as String)}, so no shade moves until it is one of: ${htmlEscape(([] + (settings.activeModes instanceof Collection ? settings.activeModes : [settings.activeModes])).join(', '))}.</span>"
             else paragraph (sun.alt > 0 ? "Sun now: ${compassName(sun.az as double)} (${Math.round(sun.az as double)}), ${Math.round(sun.alt as double)} degrees above the horizon." : "The sun is down.")
             int total = ((settings.shades ?: []) as List).size()
             int used = shadeUse().keySet().findAll { shadeById(it as String) }.size()
@@ -1161,6 +1209,9 @@ def settingsPage(params = null) {
                      description: "${fmtNum(numSetting("z${z}_sill", 0))} to ${fmtNum(numSetting("z${z}_head", 96))} in - ${n} window${n == 1 ? '' : 's'}")
             }
             href(name: "size_new", page: "sizePage", params: [id: "new", n: now()], width: 4, title: "+ Add a window size", description: "")
+        }
+        section("When") {
+            input "activeModes", "mode", title: "Only move shades when the mode is (blank = any mode)", multiple: true, required: false
         }
         section("Protection") {
             input "defaultDepth", "decimal", title: "Allowed sun depth in feet, for windows without their own (0 = no sun on the floor)", defaultValue: 4, range: "0..50", required: false

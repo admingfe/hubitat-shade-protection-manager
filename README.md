@@ -16,7 +16,8 @@ From your hub's location and the date and time, it works out where the sun is. I
 - **Sheer and blackout together:** while the sun is on the glass, the sheer goes fully down and the blackout lowers just enough.
 - **Hot days (optional):** pick a temperature sensor, and on hot days the blackout drops further.
 - **Cloudy days (optional):** pick an outdoor light sensor, and the shades stay up when there is no direct sun.
-- **It respects people:** it never opens a shade someone closed. A shade moved by hand is left alone for 2 hours. When the sun leaves the window it reopens only shades it lowered itself that day.
+- **It follows the house mode:** in Settings > When, choose the modes it may move shades in (for example Home). In any other mode, such as Away, it moves nothing, including the before-sunset opening.
+- **It respects people:** it never opens a shade someone closed. Any shade moved by hand (or by another rule) is left alone for 2 hours, whether or not the app moved it before. When the sun leaves the window it reopens only shades it lowered itself that day.
 - **Preview first:** each window starts in preview, so you can check the plan before anything moves. The Plan page shows every window's positions hour by hour for today or the solstices and equinox.
 
 ## Requirements
