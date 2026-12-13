@@ -23,7 +23,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.4.0"
+@Field static final String APP_VERSION = "0.4.1"
 @Field static final int MAX_LOG = 100
 @Field static final int OWN_TOLERANCE = 5          // percent: a shade within this of where we put it is still ours
 @Field static final long SETTLE_MS = 3L * 60000L   // a shade has this long to reach a commanded position
@@ -476,13 +476,25 @@ Long eveningOpenAt(long t) {
     return ss - m * 60000L
 }
 
-def scheduleEveningOpen() {
-    unschedule("openForEvening")
-    if (!settings.openBeforeSunset) return
-    long t = now()
+/** The next time the shades open before sunset: today's, or tomorrow's once today's has passed. */
+Long nextEveningOpen(long t) {
     Long at = eveningOpenAt(t)
     if (at == null || at <= t) at = eveningOpenAt(t + 24L * 3600000L)
+    return at
+}
+
+def scheduleEveningOpen(Boolean on = null) {
+    unschedule("openForEvening")
+    if (!(on != null ? on : settings.openBeforeSunset)) return
+    Long at = nextEveningOpen(now())
     if (at != null) runOnce(new Date(at), "openForEvening", [overwrite: true])
+}
+
+def setEveningOpen(boolean on) {
+    app.updateSetting("openBeforeSunset", [type: "bool", value: on])
+    scheduleEveningOpen(on)
+    int m = settings.openBeforeMin != null ? settings.openBeforeMin as int : 10
+    addLog("app", on ? "Open before sunset turned on (${m} minutes before)" : "Open before sunset turned off")
 }
 
 /** Open every shade of every automatic window before sunset, then wait for tomorrow. */
@@ -805,6 +817,14 @@ def mainPage(params = null) {
             href(name: "nav_setup", page: "setupPage", params: [step: 1, n: now()], title: "Quick setup", description: "Pick shades, floors, one window per shade, then walls and sizes")
             input "btnAllAuto", "button", title: "Automatic for every window", width: 6
             input "btnAllPreview", "button", title: "Preview only for every window", width: 6
+            if (settings.openBeforeSunset) {
+                Long eo = ll ? nextEveningOpen(now()) : null
+                paragraph "Every automatic shade will open before sunset at " +
+                    (eo ? Instant.ofEpochMilli(eo).atZone(hubZone()).format(DateTimeFormatter.ofPattern("h:mm a")) : "(needs the hub's location)") + "."
+                input "btnEveningOff", "button", title: "Stop opening before sunset", width: 6
+            } else {
+                input "btnEveningOn", "button", title: "Open every shade before sunset", width: 6
+            }
         }
         List ws = windowsSorted()
         List fl = floorIds()
@@ -1139,6 +1159,7 @@ def swapShades(String id) {
 
 def appButtonHandler(String btn) {
     if (btn == "btnAllAuto" || btn == "btnAllPreview") { setAllAuto(btn == "btnAllAuto"); return }
+    if (btn == "btnEveningOn" || btn == "btnEveningOff") { setEveningOpen(btn == "btnEveningOn"); return }
     if (btn == "btnWizNext") { state.wizStep = wizStep() + 1; return }
     if (btn == "btnWizBack") { state.wizStep = wizStep() - 1; return }
     if (btn == "btnWizAddFloor") { addFloorQuick(); return }

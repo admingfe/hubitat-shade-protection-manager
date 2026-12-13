@@ -790,6 +790,23 @@ test("open before sunset never moves a preview window") { app ->
     assert d.b.commands == [] && d.s.commands == []
 }
 
+test("0.4.1: main page buttons turn open-before-sunset on and off, schedule it, and say when") { app ->
+    setup(app, false)
+    app.clock = at(2027, 6, 21, 12, 0)
+    app.rendered.clear(); app.mainPage([:])
+    assert app.rendered.contains("input:btnEveningOn") && !app.rendered.contains("input:btnEveningOff")
+    app.appButtonHandler("btnEveningOn")
+    assert app.settings.openBeforeSunset == true
+    assert app.scheduled.find { it.handler == "openForEvening" }.at == app.sunsetMs(LAT, LON, app.clock, LA) - 10 * 60000L
+    assert app.state.log.any { it.msg.contains("before sunset") && it.msg.contains("on") }
+    app.rendered.clear(); app.mainPage([:])
+    assert app.rendered.contains("input:btnEveningOff")
+    assert app.rendered.any { it.toString().contains("open before sunset at 7:5") }
+    app.appButtonHandler("btnEveningOff")
+    assert app.settings.openBeforeSunset == false
+    assert !app.scheduled.any { it.handler == "openForEvening" }
+}
+
 test("a fresh install opens on quick setup") { app ->
     app.clock = at(2027, 6, 21, 12, 0)
     app.mainPage([:])
