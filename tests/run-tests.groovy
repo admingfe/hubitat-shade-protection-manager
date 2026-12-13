@@ -685,6 +685,28 @@ test("combine refuses when the window already has both") { app ->
     assert app.state.windows.contains(b)
 }
 
+test("a shade taken out of Settings: its window goes, or just that shade if the window has another") { app ->
+    Map d = setup(app, false)                                  // window 1: blackout 11, sheer 12
+    FakeShade solo = new FakeShade(id: "13", displayName: "Bath Shear")
+    app.settings.shades = [d.b, d.s, solo]
+    app.state.windows = ["1", "2", "3"]
+    app.settings.w2_name = "Bath"; app.settings.w2_sheer = "13"; app.settings.w2_floor = "1"
+    app.settings.w3_name = "Typed by hand"; app.settings.w3_floor = "1"    // no shades yet: kept
+    app.settings.shades = [d.b]                                // owner removes 12 and 13
+    app.rendered.clear(); app.setupPage([:]); app.persist()
+    assert app.state.windows == ["1", "3"]
+    assert app.settings.w1_blackout == "11" && !app.settings.containsKey("w1_sheer")
+    assert !app.settings.containsKey("w2_name")
+    assert app.state.log.any { it.who == "Bath" && it.msg.contains("no longer chosen") }
+}
+
+test("no shades chosen at all removes nothing (a glitch must not wipe the setup)") { app ->
+    setup(app, false)
+    app.settings.shades = []
+    app.pruneRemovedShades()
+    assert app.state.windows == ["1"] && app.settings.w1_blackout == "11"
+}
+
 test("a fresh install opens on quick setup") { app ->
     app.clock = at(2027, 6, 21, 12, 0)
     app.mainPage([:])

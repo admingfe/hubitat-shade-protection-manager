@@ -23,7 +23,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.3.1"
+@Field static final String APP_VERSION = "0.3.2"
 @Field static final int MAX_LOG = 100
 @Field static final int OWN_TOLERANCE = 5          // percent: a shade within this of where we put it is still ours
 @Field static final long SETTLE_MS = 3L * 60000L   // a shade has this long to reach a commanded position
@@ -236,8 +236,31 @@ def initialize() {
 
 def systemStartHandler(evt) { tick() }
 
+/**
+ * Shades taken out of Settings: drop them from their windows, and remove a window whose every
+ * shade is gone. Windows that never had a shade are kept. If no shade is chosen at all, do nothing,
+ * so a glitch in the device list cannot wipe the setup.
+ */
+def pruneRemovedShades() {
+    Set chosen = ((settings.shades ?: []) as List).collect { it.id as String } as Set
+    if (!chosen) return
+    ((state.windows ?: []) as List).collect { it as String }.each { String wid ->
+        String name = (settings["w${wid}_name"] ?: "Window ${wid}") as String
+        List refs = ["blackout", "sheer"].findAll { settings["w${wid}_${it}"] }
+        List gone = refs.findAll { !chosen.contains(settings["w${wid}_${it}"] as String) }
+        if (!gone) return
+        if (gone.size() == refs.size()) {
+            removeWindow(wid)
+            addLog(name, "removed: its shade is no longer chosen in Settings")
+        } else gone.each { String role ->
+            app.removeSetting("w${wid}_${role}")
+            addLog(name, "${role} removed: that shade is no longer chosen in Settings")
+        }
+    }
+}
+
 /** New code was deployed: run initialize (seeding, migration) before drawing a page from old state. */
-def upgradeIfNeeded() { if (state.initVersion != APP_VERSION) initialize() }
+def upgradeIfNeeded() { if (state.initVersion != APP_VERSION) initialize(); pruneRemovedShades() }
 
 ZoneId hubZone() { (location?.timeZone ?: TimeZone.getDefault()).toZoneId() }
 
@@ -276,6 +299,7 @@ int toDevicePos(int openPct) { settings.invertPosition ? 100 - openPct : openPct
 
 def tick() {
     if (state.initVersion != APP_VERSION) { initialize(); return }
+    pruneRemovedShades()
     Map ll = hubLatLon()
     if (!ll) { logDebug("No location on the hub; nothing to do."); return }
     long t = now()
