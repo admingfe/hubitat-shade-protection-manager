@@ -4,11 +4,11 @@ A Hubitat app that keeps direct sun off your floors and furniture. Sun fades fab
 
 ## How it works
 
-You tell it, for each window:
+You set which way the front of the house faces, your floors, and a few named window sizes (for example "Floor-to-ceiling"). Then, for each window:
 
-- which shades it has (a blackout, a sheer, or both);
-- which way the glass faces (a compass point, or exact degrees: 270 is west);
-- the height of the bottom and top of the glass;
+- which floor and wall it is on (its direction comes from the wall);
+- which size it is;
+- which shades it has (a blackout, a sheer, or both; the Shades page attaches them in one pick each);
 - how far into the room sunlight may reach (for example 1 ft; 0 means no sun on the floor).
 
 From your hub's location and the date and time, it works out where the sun is. It then works out how low each shade must be so that sunlight lands no further into the room than you allowed, and checks again every 15 minutes.

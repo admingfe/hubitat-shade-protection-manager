@@ -95,7 +95,7 @@ if ($instances.Count -eq 0) {
 }
 $bad = 0
 foreach ($inst in $instances) {
-    foreach ($page in @("mainPage", "planPage", "logPage", "settingsPage")) {
+    foreach ($page in @("mainPage", "shadesPage", "planPage", "logPage", "settingsPage")) {
         $raw = (Invoke-WebRequest -UseBasicParsing -WebSession $session -Uri "$base/installedapp/configure/json/$($inst.id)/$page" -TimeoutSec 30).Content
         if ($raw -match 'Unexpected Error|No signature of method|"error"\s*:\s*"[^"]') {
             Write-Host "Page $page of app $($inst.id) fails to render on the hub." -ForegroundColor Red

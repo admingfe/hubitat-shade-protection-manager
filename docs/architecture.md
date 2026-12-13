@@ -37,13 +37,28 @@ For each shade of each window:
 
 Positions inside the app are percent open (100 = open). Hubitat's `windowShade` standard is the same. Settings > Advanced flips this for drivers that report 100 as closed.
 
-## State
+## House, floors and window sizes (0.2)
 
-- `state.windows`: the window ids, in order. Each window's details are ordinary settings named `w<id>_...` (name, blackout, sheer, facing, facingDeg, sill, head, depth, ohDepth, ohGap, auto), so the hub stores them with no Save button.
+- **House direction** (Settings > House): the way the front wall faces. The four walls are front, +90, +180 and +270, each labelled like "W wall (255)". A window on a wall faces that way; "Exact degrees" is for angled or bay windows. Changing the house direction turns every wall-based window with it.
+- **Floors** group windows and give the main page one drawing per floor. Each floor has a usual window size that new windows on it start with.
+- **Window sizes** (sill and head heights) are shared: change one and every window using it follows. "Own measurements" is for a one-off window.
+- **Shade roles** on the Shades page are guessed from the name: Sheer, Shear or Shr means sheer, anything else blackout. A taken role falls back to the other.
+- **Migration from 0.1** runs once, on the first tick or page draw after deploy: each window goes on the first floor, on the wall matching its old direction (or Exact degrees), with its old sill and head as Own measurements.
+
+## State and settings
+
+- `state.windows`, `state.floors` and `state.sizes` hold the ids, in order. Details are ordinary settings, so the hub stores them with no Save button:
+  - window `w<id>_`: name, floor, wall, facingDeg, size, sill, head, depth, ohDepth, ohGap, blackout, sheer, auto;
+  - floor `f<id>_`: name, size;
+  - size `z<id>_`: name, sill, head;
+  - `houseFront`, `houseFrontDeg`.
+- Which shades are in use is worked out from the window settings; nothing else records it.
 - `state.own`: device id -> `[pos, t, day]`, where the app last put each shade.
 - `state.hold`: device id -> time until which a hand-moved shade is left alone.
 - `state.log`: the last 100 moves.
 
 ## Pages
 
-Windows (main), Window (editor), Plan (hour by hour for today, Jun 21, Sep 22 or Dec 21), Log, Settings.
+- **Windows (main):** sun now, a shades-used count, and per floor a drawing (north up, window labels on their walls, orange when the sun is on the glass, a dashed line toward the sun) and one card per window with its wall, size, shades and what it should do now.
+- **Shades:** shades not on a window, each with a Put on window pick; shades on windows with their role.
+- **Window, Floor, Size** editors; **Plan** (hour by hour for today, Jun 21, Sep 22 or Dec 21, ordered by floor); **Log**; **Settings** (shades, house, floors, sizes, protection, sensors).

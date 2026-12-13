@@ -332,7 +332,7 @@ test("the blackout lowers further as the afternoon goes on, then reopens after t
 
 test("same day: reopens when the sun leaves the glass") { app ->
     Map d = setup(app, true)
-    app.settings.w1_facing = "90"    // east window: morning sun, behind the wall after midday
+    app.settings.w1_wall = "2"       // east wall (house front 270 + 180): morning sun, behind the wall after midday
     d.b.pos = 100; d.s.pos = 100; app.state.own = [:]
     app.clock = at(2027, 6, 22, 8, 0); app.tick(); app.persist()
     assert d.b.pos < 100 && d.s.pos == 0
@@ -386,9 +386,9 @@ test("hot day lowers the blackout further") { app ->
 
 test("every page renders, and accepts the params map the hub passes") { app ->
     setup(app, false)
-    ["mainPage", "planPage", "logPage", "settingsPage"].each { app."$it"([:]) }
+    ["mainPage", "shadesPage", "planPage", "logPage", "settingsPage", "floorPage", "sizePage"].each { app."$it"([:]) }
     app.windowPage(app.hrefParams["win_1"])
-    assert app.rendered.contains("input:w1_facing")
+    assert app.rendered.contains("input:w1_wall")
 }
 
 test("shade lists on the window page are alphabetical, ignoring capitals") { app ->
@@ -405,7 +405,7 @@ test("shade lists on the window page are alphabetical, ignoring capitals") { app
 test("Add a window creates one window per click, not per redraw") { app ->
     setup(app, false)
     app.mainPage([:])
-    Map p = app.hrefParams["win_new"]
+    Map p = app.hrefParams["win_new_1"]
     app.windowPage(p); app.persist()
     app.windowPage(p); app.persist()
     assert app.state.windows == ["1", "2"]
@@ -423,10 +423,179 @@ test("remove a window clears its settings") { app ->
     setup(app, false)
     app.appButtonHandler("btnRemove_1")
     assert app.state.windows == []
-    assert !app.settings.containsKey("w1_facing")
+    assert !app.settings.containsKey("w1_wall") && !app.settings.containsKey("w1_floor")
 }
 
 // ------------------------------------------------------------------------------------
+
+// ------------------------------------------------------------------------------------
+// 0.2: house walls, floors, window sizes, shades page
+// ------------------------------------------------------------------------------------
+
+test("walls go clockwise from the front, labelled by compass point and degrees") { app ->
+    assert app.wallDirections(270.0d).collect { it.label } == ["W wall (270)", "N wall (0)", "E wall (90)", "S wall (180)"]
+    assert app.wallDirections(255.0d).collect { it.label } == ["W wall (255)", "N wall (345)", "E wall (75)", "S wall (165)"]
+}
+
+test("a window faces its wall's direction, which follows the house; exact degrees overrides") { app ->
+    setup(app, false)
+    app.settings.w1_wall = "1"
+    assert app.windowFromSettings("1").facing == 0.0d
+    app.settings.houseFront = "custom"; app.settings.houseFrontDeg = 255
+    assert app.windowFromSettings("1").facing == 345.0d
+    app.settings.w1_wall = "custom"; app.settings.w1_facingDeg = 200
+    assert app.windowFromSettings("1").facing == 200.0d
+}
+
+test("first run adds two floors and two window sizes") { app ->
+    app.initialize()
+    assert app.state.floors == ["1", "2"] && app.settings.f1_name == "Downstairs" && app.settings.f2_name == "Upstairs"
+    assert app.state.sizes == ["1", "2"] && app.settings.z1_name == "Floor-to-ceiling" && app.settings.z1_sill == 0 && app.settings.z1_head == 108
+    app.settings.f1_name = "Ground"
+    app.initialize()
+    assert app.settings.f1_name == "Ground"   // seeding runs once
+}
+
+test("a named size applies to every window that uses it, and a change updates them all") { app ->
+    setup(app, false)
+    app.state.windows = ["1", "2"]
+    app.settings.w1_size = "1"; app.settings.w2_size = "1"
+    assert app.windowFromSettings("1").sill == 0.0d && app.windowFromSettings("2").head == 108.0d
+    app.settings.z1_head = 120
+    assert app.windowFromSettings("1").head == 120.0d && app.windowFromSettings("2").head == 120.0d
+}
+
+test("Add a window here puts it on that floor with the floor's usual size") { app ->
+    setup(app, false)
+    app.mainPage([:])
+    app.windowPage(app.hrefParams["win_new_2"]); app.persist()
+    String id = app.state.windows[-1]
+    assert app.settings["w${id}_floor"] == "2" && app.settings["w${id}_size"] == "2"
+}
+
+test("opening the app after a deploy migrates before drawing") { app ->
+    app.state.windows = ["1"]
+    app.state.initVersion = "0.1.1"
+    app.settings.shades = [new FakeShade(id: "11", displayName: "B")]
+    app.settings.w1_facing = "270"; app.settings.w1_blackout = "11"
+    app.clock = at(2027, 6, 21, 12, 0)
+    app.mainPage([:])
+    assert app.settings.w1_wall == "0" && app.rendered.contains("page:mainPage") && !app.rendered.any { it == "No floor" }
+}
+
+test("migration from 0.1 keeps each window's direction and measurements") { app ->
+    app.state.windows = ["1", "2", "3"]
+    app.state.initVersion = "0.1.1"
+    app.settings.w1_facing = "270"; app.settings.w1_sill = 10; app.settings.w1_head = 90
+    app.settings.w2_facing = "custom"; app.settings.w2_facingDeg = 250
+    app.settings.w3_facing = "0"
+    app.clock = at(2027, 6, 21, 12, 0)
+    app.tick()     // a version change re-runs initialize, which migrates
+    Map w1 = app.windowFromSettings("1"), w2 = app.windowFromSettings("2"), w3 = app.windowFromSettings("3")
+    assert app.settings.w1_wall == "0" && w1.facing == 270.0d && w1.sill == 10.0d && w1.head == 90.0d && w1.size == "custom"
+    assert app.settings.w2_wall == "custom" && w2.facing == 250.0d && w2.sill == 24.0d && w2.head == 96.0d
+    assert app.settings.w3_wall == "1" && w3.facing == 0.0d
+    assert [w1, w2, w3].every { it.floor == "1" }
+    assert !app.settings.containsKey("w1_facing")
+}
+
+test("role guessed from the name") { app ->
+    assert app.guessRole("Master Bedroom Shear 1 Shade") == "sheer"
+    assert app.guessRole("Living sheer") == "sheer"
+    assert app.guessRole("Bath SHR") == "sheer"
+    assert app.guessRole("Master Bedroom BO 1 Shade") == "blackout"
+    assert app.guessRole("Kitchen West Shade") == "blackout"
+}
+
+def shadeSetup = { app ->
+    Map d = setup(app, false)
+    app.settings.remove("w1_blackout"); app.settings.remove("w1_sheer")
+    FakeShade bo = new FakeShade(id: "21", displayName: "Bedroom BO 1")
+    FakeShade sh = new FakeShade(id: "22", displayName: "Bedroom Shear 1")
+    FakeShade x = new FakeShade(id: "23", displayName: "Bedroom Extra")
+    app.settings.shades = [d.b, d.s, bo, sh, x]
+    return [bo: bo, sh: sh, x: x]
+}
+
+test("Shades page: picking a window attaches the shade in the guessed role") { app ->
+    shadeSetup(app)
+    app.settings.assign_22 = "1"
+    app.shadesPage([:])
+    assert app.settings.w1_sheer == "22" && !app.settings.containsKey("assign_22")
+    app.settings.assign_21 = "1"
+    app.rendered.clear(); app.shadesPage([:])
+    assert app.settings.w1_blackout == "21"
+    assert app.rendered.any { it.contains("Bedroom BO 1") && it.contains("blackout") }
+}
+
+test("Shades page: a taken role falls back to the other, and a full window refuses") { app ->
+    shadeSetup(app)
+    app.settings.w1_blackout = "21"
+    app.settings.assign_23 = "1"                 // guessed blackout, taken: becomes the sheer
+    app.shadesPage([:])
+    assert app.settings.w1_sheer == "23"
+    app.settings.assign_22 = "1"                 // both taken
+    app.shadesPage([:])
+    assert app.settings.w1_sheer == "23" && app.state.notice.error
+}
+
+test("a shade on one window is not offered for another, and the count shows unused shades") { app ->
+    shadeSetup(app)
+    app.settings.w1_blackout = "21"
+    app.state.windows = ["1", "2"]
+    app.settings.w2_floor = "1"
+    app.windowPage([id: "2", n: 5])
+    List ids = app.inputs["w2_blackout"].options.collect { (it as Map).keySet().toList()[0] }
+    assert !ids.contains("21") && ids.contains("22")
+    app.rendered.clear(); app.mainPage([:])
+    assert app.rendered.any { it.contains("1 of 5 on windows") && it.contains("4 not used") }
+}
+
+test("swap button swaps blackout and sheer") { app ->
+    Map d = setup(app, false)
+    app.appButtonHandler("btnSwap_1")
+    assert app.settings.w1_blackout == "12" && app.settings.w1_sheer == "11"
+}
+
+test("main page draws each floor with its windows, names escaped") { app ->
+    setup(app, false)
+    app.settings.w1_name = "<West> & co"
+    app.rendered.clear(); app.mainPage([:])
+    String svg = app.rendered.find { it.startsWith("<svg") }
+    assert svg && svg.contains("&lt;West")
+    assert !svg.contains("<West>")
+    assert app.rendered.any { it.startsWith("href:<b>&lt;West&gt; &amp; co</b>") && it.contains("W wall (270)") }
+}
+
+test("many windows on one wall: the drawing grows so labels do not overlap or spill out") { app ->
+    List ws = (1..8).collect { [name: "W$it", facing: 270.0d, blackoutId: "1", sill: 24.0d, head: 96.0d] }
+    String svg = app.floorSvg(ws, [az: 0.0d, alt: -10.0d], [depth: 1.0d, heatFactor: 0.5d, hot: false, cloudy: false])
+    List ys = (svg =~ /<rect x='[^']+' y='(-?[\d.]+)' width='[^']+' height='20'/).collect { it[1] as double }.sort()
+    assert ys.size() == 8
+    assert ys[0] >= 40 - 10                                   // first label not above the box top
+    (1..<ys.size()).each { assert ys[it] - ys[it - 1] >= 22 }  // no overlap
+}
+
+test("a window missing its wall or shades says so on its card") { app ->
+    setup(app, false)
+    app.state.windows = ["1", "2"]
+    app.settings.w2_floor = "1"
+    app.rendered.clear(); app.mainPage([:])
+    assert app.rendered.any { it.contains("Needs a wall") && it.contains("No shades") }
+}
+
+test("floors and sizes in use cannot be removed; unused ones can") { app ->
+    setup(app, false)
+    app.appButtonHandler("btnFloorRemove_1")
+    assert app.state.floors.contains("1")
+    app.appButtonHandler("btnFloorRemove_2")
+    assert app.state.floors == ["1"]
+    app.settings.w1_size = "1"
+    app.appButtonHandler("btnSizeRemove_1")
+    assert app.state.sizes.contains("1")
+    app.appButtonHandler("btnSizeRemove_2")
+    assert app.state.sizes == ["1"]
+}
 
 failures.each { println it }
 println "${passed} passed, ${failures.size()} failed"

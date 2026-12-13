@@ -23,7 +23,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.1.1"
+@Field static final String APP_VERSION = "0.2.0"
 @Field static final int MAX_LOG = 100
 @Field static final int OWN_TOLERANCE = 5          // percent: a shade within this of where we put it is still ours
 @Field static final long SETTLE_MS = 3L * 60000L   // a shade has this long to reach a commanded position
@@ -45,6 +45,9 @@ definition(
 preferences {
     page(name: "mainPage")
     page(name: "windowPage")
+    page(name: "shadesPage")
+    page(name: "floorPage")
+    page(name: "sizePage")
     page(name: "planPage")
     page(name: "logPage")
     page(name: "settingsPage")
@@ -222,12 +225,17 @@ def initialize() {
     if (state.own == null) state.own = [:]
     if (state.hold == null) state.hold = [:]
     if (state.log == null) state.log = []
+    seedFloorsAndSizes()
+    migrateWindowsTo02()
     subscribe(location, "systemStart", "systemStartHandler")
     runEvery15Minutes("tick")
     tick()
 }
 
 def systemStartHandler(evt) { tick() }
+
+/** New code was deployed: run initialize (seeding, migration) before drawing a page from old state. */
+def upgradeIfNeeded() { if (state.initVersion != APP_VERSION) initialize() }
 
 ZoneId hubZone() { (location?.timeZone ?: TimeZone.getDefault()).toZoneId() }
 
@@ -304,15 +312,99 @@ def tick() {
     state.hold = hold
 }
 
-/** Shade choices as [[id: name]], alphabetical ignoring capitals, with numbers in order (2 before 10). */
-List shadeOptions() {
-    List s = new ArrayList((settings.shades ?: []) as List).sort { a, b -> naturalKey(a.displayName as String) <=> naturalKey(b.displayName as String) }
-    return s.collect { [(it.id as String): it.displayName as String] }
-}
+
+// =====================================================================================
+// House, floors, window sizes, windows
+// =====================================================================================
 
 /** Lower-cased, with every run of digits zero-padded, so a plain string sort puts 2 before 10. */
 String naturalKey(String s) {
     return (s ?: "").toLowerCase().replaceAll(/\d+/) { String d -> d.padLeft(8, "0") }
+}
+
+String compassName(double d) {
+    String[] names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+    return names[((int) Math.round(mod360(d) / 45.0d)) % 8]
+}
+
+/** The direction the front of the house faces (Settings > House); west if not set. */
+double houseFront() {
+    String f = settings.houseFront as String
+    if (f == "custom") return settings.houseFrontDeg != null ? settings.houseFrontDeg as double : 270.0d
+    return f ? f as double : 270.0d
+}
+
+/** The house's four walls: [key: "0".."3", deg:, label: "W wall (270)"], front first, going clockwise. */
+List wallDirections(double front) {
+    return (0..3).collect { int k ->
+        double d = mod360(front + 90.0d * k)
+        [key: k as String, deg: d, label: "${compassName(d)} wall (${Math.round(d)})"]
+    }
+}
+
+/** "sheer" or "blackout", guessed from a shade's name. */
+String guessRole(String name) {
+    String n = (name ?: "").toLowerCase()
+    if (n.contains("sheer") || n.contains("shear") || n =~ /\bshr\b/) return "sheer"
+    return "blackout"
+}
+
+List floorIds() { ((state.floors ?: []) as List).collect { it as String } }
+List sizeIds() { ((state.sizes ?: []) as List).collect { it as String } }
+String floorName(String id) { (settings["f${id}_name"] ?: "Floor ${id}") as String }
+String sizeName(String id) { (settings["z${id}_name"] ?: "Size ${id}") as String }
+
+/** First run: two floors and two window sizes to start from; the owner renames or changes them. */
+def seedFloorsAndSizes() {
+    if (state.sizes == null) {
+        state.sizes = ["1", "2"]
+        state.sizeSeq = 2
+        app.updateSetting("z1_name", [type: "text", value: "Floor-to-ceiling"])
+        app.updateSetting("z1_sill", [type: "decimal", value: 0])
+        app.updateSetting("z1_head", [type: "decimal", value: 108])
+        app.updateSetting("z2_name", [type: "text", value: "Standard"])
+        app.updateSetting("z2_sill", [type: "decimal", value: 30])
+        app.updateSetting("z2_head", [type: "decimal", value: 84])
+    }
+    if (state.floors == null) {
+        state.floors = ["1", "2"]
+        state.floorSeq = 2
+        app.updateSetting("f1_name", [type: "text", value: "Downstairs"])
+        app.updateSetting("f1_size", [type: "enum", value: "1"])
+        app.updateSetting("f2_name", [type: "text", value: "Upstairs"])
+        app.updateSetting("f2_size", [type: "enum", value: "2"])
+    }
+}
+
+/**
+ * Windows made by 0.1 had a direction and their own sill and head. Put each on the first floor,
+ * on the wall matching its direction (or Exact degrees), with Own measurements. Nothing is lost.
+ */
+def migrateWindowsTo02() {
+    if (state.migrated02) return
+    String firstFloor = floorIds() ? floorIds()[0] : null
+    List walls = wallDirections(houseFront())
+    ((state.windows ?: []) as List).each { def wid ->
+        String p = "w${wid}_"
+        if (!settings["${p}floor"] && firstFloor) app.updateSetting("${p}floor", [type: "enum", value: firstFloor])
+        String old = settings["${p}facing"] as String
+        if (!settings["${p}wall"] && old) {
+            Double f = old == "custom" ? (settings["${p}facingDeg"] != null ? settings["${p}facingDeg"] as double : null) : old as double
+            Map wall = f == null ? null : walls.find { Math.abs(azDiff(it.deg as double, f)) < 0.5 } as Map
+            if (wall) app.updateSetting("${p}wall", [type: "enum", value: wall.key])
+            else if (f != null) {
+                app.updateSetting("${p}wall", [type: "enum", value: "custom"])
+                app.updateSetting("${p}facingDeg", [type: "decimal", value: f])
+            }
+            app.removeSetting("${p}facing")
+        }
+        if (!settings["${p}size"]) {
+            app.updateSetting("${p}size", [type: "enum", value: "custom"])
+            app.updateSetting("${p}sill", [type: "decimal", value: settings["${p}sill"] != null ? settings["${p}sill"] : 24])
+            app.updateSetting("${p}head", [type: "decimal", value: settings["${p}head"] != null ? settings["${p}head"] : 96])
+        }
+    }
+    state.migrated02 = true
 }
 
 def shadeById(String id) { (settings.shades ?: []).find { it.id as String == id } }
@@ -322,21 +414,93 @@ List windowsList() {
     return ((state.windows ?: []) as List).collect { windowFromSettings(it as String) }
 }
 
+/** Windows in display order: by floor (in floor order), then by name with numbers in order. */
+List windowsSorted() {
+    List fl = floorIds()
+    return windowsList().sort { a, b ->
+        int fa = fl.indexOf(a.floor); int fb = fl.indexOf(b.floor)
+        if (fa < 0) fa = 9999
+        if (fb < 0) fb = 9999
+        fa != fb ? fa <=> fb : naturalKey(a.name as String) <=> naturalKey(b.name as String)
+    }
+}
+
 Map windowFromSettings(String id) {
     String p = "w${id}_"
-    String fp = settings["${p}facing"] as String
-    Double facing = fp == "custom" ? (settings["${p}facingDeg"] != null ? settings["${p}facingDeg"] as double : null) : (fp ? fp as double : null)
+    // Direction: from the wall, or exact degrees; 0.1's own direction setting until migrated.
+    String wall = settings["${p}wall"] as String
+    Double facing = null
+    if (wall == "custom") facing = settings["${p}facingDeg"] != null ? settings["${p}facingDeg"] as double : null
+    else if (wall) facing = mod360(houseFront() + 90.0d * (wall as int))
+    else {
+        String fp = settings["${p}facing"] as String
+        if (fp == "custom") facing = settings["${p}facingDeg"] != null ? settings["${p}facingDeg"] as double : null
+        else if (fp) facing = fp as double
+    }
+    // Size: a named size, or own measurements.
+    String size = settings["${p}size"] as String
+    boolean named = size && size != "custom" && sizeIds().contains(size)
+    double sill = named ? numSetting("z${size}_sill", 0) : numSetting("${p}sill", 24)
+    double head = named ? numSetting("z${size}_head", 96) : numSetting("${p}head", 96)
     return [id: id,
             name: (settings["${p}name"] ?: "Window ${id}") as String,
+            floor: settings["${p}floor"] as String,
+            wall: wall,
             facing: facing,
-            sill: settings["${p}sill"] != null ? settings["${p}sill"] as double : 24.0d,
-            head: settings["${p}head"] != null ? settings["${p}head"] as double : 96.0d,
+            size: size,
+            sizeSet: size != null,
+            sill: sill,
+            head: head,
             depth: settings["${p}depth"] != null ? settings["${p}depth"] as double : null,
-            ohDepth: settings["${p}ohDepth"] != null ? settings["${p}ohDepth"] as double : 0.0d,
-            ohGap: settings["${p}ohGap"] != null ? settings["${p}ohGap"] as double : 0.0d,
+            ohDepth: numSetting("${p}ohDepth", 0),
+            ohGap: numSetting("${p}ohGap", 0),
             blackoutId: settings["${p}blackout"] as String,
             sheerId: settings["${p}sheer"] as String,
             auto: settings["${p}auto"] == true]
+}
+
+double numSetting(String k, double dflt) { settings[k] != null ? settings[k] as double : dflt }
+
+/** Device id -> [window id, role] for every shade on a window. */
+Map shadeUse() {
+    Map m = [:]
+    windowsList().each { Map w ->
+        if (w.blackoutId) m[w.blackoutId] = [win: w.id, role: "blackout"]
+        if (w.sheerId) m[w.sheerId] = [win: w.id, role: "sheer"]
+    }
+    return m
+}
+
+/** Shades chosen in Settings, sorted naturally by name. */
+List shadesSorted() {
+    return new ArrayList((settings.shades ?: []) as List).sort { a, b -> naturalKey(a.displayName as String) <=> naturalKey(b.displayName as String) }
+}
+
+/** Shade choices for one window: shades on no other window, as [[id: name]] sorted naturally. */
+List shadeOptions(String forWindow = null) {
+    Map use = shadeUse()
+    return shadesSorted().findAll { s -> Map u = use[s.id as String] as Map; !u || u.win == forWindow }
+                         .collect { [(it.id as String): it.displayName as String] }
+}
+
+/**
+ * Put a shade on a window as the role its name suggests, or the other role if that one is taken.
+ * Returns null on success, or why it could not.
+ */
+String assignShade(String devId, String winId) {
+    def dev = shadeById(devId)
+    if (!dev || !((state.windows ?: []) as List).contains(winId)) return "That shade or window no longer exists."
+    Map w = windowFromSettings(winId)
+    String role = guessRole(dev.displayName as String)
+    String other = role == "sheer" ? "blackout" : "sheer"
+    String taken = w["${role}Id"] as String
+    if (taken && taken != devId) {
+        if (w["${other}Id"] && w["${other}Id"] != devId) return "${w.name} already has a blackout and a sheer."
+        role = other
+    }
+    app.updateSetting("w${winId}_${role}", [type: "enum", value: devId])
+    addLog(w.name as String, "${dev.displayName} added as the ${role}")
+    return null
 }
 
 def addLog(String who, String msg) {
@@ -350,115 +514,237 @@ def addLog(String who, String msg) {
 def logDebug(String msg) { if (settings.logEnable) log.debug msg }
 
 // =====================================================================================
-// Pages
+// Page helpers
 // =====================================================================================
 
 String fmt(Long ms) {
     Instant.ofEpochMilli(ms).atZone(hubZone()).format(DateTimeFormatter.ofPattern("EEE MMM d, h:mm a"))
 }
 
-String htmlEscape(String v) { (v ?: "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+String htmlEscape(String v) { (v ?: "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&#39;") }
 
 def navRow(String current) {
     section {
-        [["mainPage", "Windows"], ["planPage", "Plan"], ["logPage", "Log"], ["settingsPage", "Settings"]].each { p ->
-            href(name: "nav_${p[0]}", page: p[0], title: (p[0] == current ? "<b>${p[1]}</b>" : p[1]), width: 3, params: [:])
+        [["mainPage", "Windows"], ["shadesPage", "Shades"], ["planPage", "Plan"], ["logPage", "Log"], ["settingsPage", "Settings"]].each { p ->
+            href(name: "nav_${p[0]}", page: p[0], title: (p[0] == current ? "<b>${p[1]}</b>" : p[1]), width: 2, params: [:])
         }
     }
 }
 
-String facingText(Double f) {
-    if (f == null) return "direction not set"
-    String[] names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
-    return "faces ${names[((int) Math.round(mod360(f) / 45.0d)) % 8]} (${Math.round(f)}°)"
+def setNotice(String text, boolean error) { state.notice = [text: text, error: error, at: now()] }
+
+def noticeSection() {
+    Map n = state.notice as Map
+    if (!n || now() - ((n.at ?: 0) as long) >= 15000L) return
+    String style = n.error ? "background:#fde8e8;border-left:4px solid #b00;color:#b00" : "background:#e3f5e3;border-left:4px solid #2e7d32"
+    section { paragraph "<div style='${style};padding:6px 10px'><b>${htmlEscape(n.text as String)}</b></div>" }
+}
+
+Map sunNow() {
+    Map ll = hubLatLon()
+    return ll ? sunPosition(ll.lat as double, ll.lon as double, now()) : [az: 0.0d, alt: -90.0d]
 }
 
 String pctText(Integer pct) {
-    if (pct == null) return "open"
+    if (pct == null || pct == 100) return "open"
     if (pct == 0) return "closed"
-    if (pct == 100) return "open"
     return "${pct}% open"
 }
 
-/** One line per window for the main page: what the sun is doing and what the shades should be. */
-String windowStatus(Map w, Map sun, Map env) {
-    if (w.facing == null) return "Set which way it faces."
-    if (!w.blackoutId && !w.sheerId) return "Choose its shades."
-    Map plan = planWindow(w, sun, env)
-    List parts = []
-    if (!plan.onGlass) parts << "no sun on the glass"
-    else {
-        if (w.blackoutId) parts << "blackout ${pctText(plan.blackout as Integer)}"
-        if (w.sheerId) parts << "sheer ${pctText(plan.sheer as Integer)}"
-    }
-    parts << (w.auto ? "automatic" : "preview only")
-    return parts.join(" - ")
+String wallText(Map w) {
+    if (w.facing == null) return null
+    if (w.wall && w.wall != "custom") return wallDirections(houseFront())[(w.wall as int)].label as String
+    return "${compassName(w.facing as double)} (${Math.round(w.facing as double)})"
 }
 
+String sizeText(Map w) {
+    if (w.size && w.size != "custom" && sizeIds().contains(w.size)) return sizeName(w.size as String)
+    if (!w.sizeSet) return null
+    return "${fmtNum(w.sill as double)} to ${fmtNum(w.head as double)} in"
+}
+
+String fmtNum(double d) { d == Math.floor(d) ? "${(long) d}" : "${d}" }
+
+String shadeName(String id) {
+    def d = id ? shadeById(id) : null
+    return d ? d.displayName as String : null
+}
+
+/** A window card's text: where it is, its shades, what it should do now, and what is missing. */
+String windowSummary(Map w, Map sun, Map env) {
+    List lines = []
+    List where = []
+    String wt = wallText(w)
+    String st = sizeText(w)
+    where << (wt ?: "<span style='color:#b00'>Needs a wall</span>")
+    where << (st ?: "<span style='color:#b00'>Needs a size</span>")
+    lines << where.join(" - ")
+    if (!w.blackoutId && !w.sheerId) lines << "<span style='color:#b00'>No shades</span>"
+    else {
+        List sh = []
+        if (w.blackoutId) sh << "Blackout: ${htmlEscape(shadeName(w.blackoutId as String) ?: 'missing')}"
+        if (w.sheerId) sh << "Sheer: ${htmlEscape(shadeName(w.sheerId as String) ?: 'missing')}"
+        lines << sh.join("<br>")
+    }
+    if (w.facing != null && (w.blackoutId || w.sheerId)) {
+        Map plan = planWindow(w, sun, env)
+        String now
+        if (!plan.onGlass) now = "No sun on the glass"
+        else {
+            List n = []
+            if (w.blackoutId) n << "blackout ${pctText(plan.blackout as Integer)}"
+            if (w.sheerId) n << "sheer ${pctText(plan.sheer as Integer)}"
+            now = "<span style='color:#c60'>Sun on the glass</span>: " + n.join(", ")
+        }
+        lines << now + " - " + (w.auto ? "<b>automatic</b>" : "preview")
+    }
+    return lines.join("<br>")
+}
+
+/**
+ * A simple drawing of one floor, north at the top: the house box, each window as a label on its
+ * wall (orange when the sun is on its glass now), and an arrow toward the sun when it is up.
+ */
+String floorSvg(List ws, Map sun, Map env) {
+    Map bySide = [0: [], 1: [], 2: [], 3: []]
+    ws.findAll { it.facing != null }.each { Map w -> bySide[((int) Math.round(mod360(w.facing as double) / 90.0d)) % 4] << w }
+    // The box grows with the busiest side wall, so its window labels never overlap or spill out.
+    int sideMax = Math.max((bySide[1] as List).size(), (bySide[3] as List).size())
+    int x0 = 70, y0 = 40, bw = 300, bh = Math.max(180, (sideMax + 1) * 26)
+    int cyMid = y0 + (int) (bh / 2)
+    StringBuilder sb = new StringBuilder("<svg viewBox='0 0 440 ${bh + 80}' style='width:100%;max-width:520px;font-family:sans-serif;font-size:11px'>")
+    sb.append("<rect x='${x0}' y='${y0}' width='${bw}' height='${bh}' fill='#f4f1ea' stroke='#666' stroke-width='2'/>")
+    sb.append("<text x='220' y='14' text-anchor='middle' fill='#888'>N</text>")
+    if ((sun.alt as double) > 0) {
+        double a = rad(sun.az as double)
+        int cx = 220, cy = cyMid
+        int ex = cx + (int) Math.round(Math.sin(a) * 120), ey = cy - (int) Math.round(Math.cos(a) * 120)
+        sb.append("<line x1='${cx}' y1='${cy}' x2='${ex}' y2='${ey}' stroke='#f0a020' stroke-width='2' stroke-dasharray='4 3'/>")
+        sb.append("<circle cx='${ex}' cy='${ey}' r='9' fill='#ffcc33' stroke='#f0a020'/>")
+    }
+    bySide.each { int side, List list ->
+        int n = list.size()
+        list.eachWithIndex { Map w, int i ->
+            boolean lit = (w.blackoutId || w.sheerId) && planWindow(w, sun, env).onGlass
+            double frac = (i + 1) / (double) (n + 1)
+            int along = side == 0 || side == 2 ? bw : bh
+            int pw = Math.max(30, Math.min(84, (int) (along / (double) (n + 1)) - 4))
+            if (side == 1 || side == 3) pw = 84
+            int cx, cy
+            if (side == 0) { cx = x0 + (int) (bw * frac); cy = y0 }
+            else if (side == 2) { cx = x0 + (int) (bw * frac); cy = y0 + bh }
+            else if (side == 1) { cx = x0 + bw; cy = y0 + (int) (bh * frac) }
+            else { cx = x0; cy = y0 + (int) (bh * frac) }
+            int maxChars = Math.max(3, (int) ((pw - 6) / 6.2d))
+            String label = w.name as String
+            if (label.length() > maxChars) label = label.substring(0, maxChars - 1) + "."
+            String fill = lit ? "#ffd7a0" : (w.blackoutId || w.sheerId ? "#dfe9f5" : "#eee")
+            sb.append("<rect x='${cx - pw / 2}' y='${cy - 10}' width='${pw}' height='20' rx='4' fill='${fill}' stroke='#557'/>")
+            sb.append("<text x='${cx}' y='${cy + 4}' text-anchor='middle'>${htmlEscape(label)}</text>")
+        }
+    }
+    sb.append("</svg>")
+    return sb.toString()
+}
+
+// =====================================================================================
+// Pages
+// =====================================================================================
+
 def mainPage(params = null) {
+    upgradeIfNeeded()
     if (!settings.shades) return settingsPage()
     dynamicPage(name: "mainPage", title: "Shade Protection Manager", install: true, uninstall: true) {
         navRow("mainPage")
+        noticeSection()
         Map ll = hubLatLon()
+        Map sun = sunNow()
+        Map env = envNow()
         section {
             if (!ll) paragraph "<span style='color:#b00'>The hub has no location. Set it in Settings > Location and Mode, then come back.</span>"
-            else {
-                Map sun = sunPosition(ll.lat as double, ll.lon as double, now())
-                paragraph sun.alt > 0 ? "Sun now: ${Math.round(sun.az as double)}° from north, ${Math.round(sun.alt as double)}° above the horizon." : "The sun is down."
-            }
+            else paragraph (sun.alt > 0 ? "Sun now: ${compassName(sun.az as double)} (${Math.round(sun.az as double)}), ${Math.round(sun.alt as double)} degrees above the horizon." : "The sun is down.")
+            int total = ((settings.shades ?: []) as List).size()
+            int used = shadeUse().keySet().findAll { shadeById(it as String) }.size()
+            href(name: "nav_shadesCount", page: "shadesPage", params: [:], title: "Shades: ${used} of ${total} on windows" + (total - used ? " - <b>${total - used} not used</b>" : ""),
+                 description: "Attach shades to windows")
         }
-        section("Windows") {
-            List ws = windowsList()
-            if (!ws) paragraph "No windows yet. Add one for each window you want to protect."
-            Map sun = ll ? sunPosition(ll.lat as double, ll.lon as double, now()) : [az: 0, alt: -90]
-            Map env = envNow()
-            ws.sort { (it.name as String).toLowerCase() }.each { Map w ->
-                href(name: "win_${w.id}", page: "windowPage", params: [id: w.id, n: now()], title: "<b>${htmlEscape(w.name as String)}</b> - ${facingText(w.facing as Double)}",
-                     description: windowStatus(w, sun, env))
+        List ws = windowsSorted()
+        List fl = floorIds()
+        (fl + [null]).each { String fid ->
+            List fws = ws.findAll { fid == null ? !fl.contains(it.floor) : it.floor == fid }
+            if (fid == null && !fws) return
+            section(fid ? floorName(fid) : "No floor") {
+                if (fws) paragraph floorSvg(fws, sun, env)
+                fws.each { Map w ->
+                    href(name: "win_${w.id}", page: "windowPage", params: [id: w.id, n: now()], width: 4,
+                         title: "<b>${htmlEscape(w.name as String)}</b>", description: windowSummary(w, sun, env))
+                }
+                if (fid) href(name: "win_new_${fid}", page: "windowPage", params: [id: "new", n: now(), floor: fid], width: 4,
+                              title: "+ Add a window here", description: fws ? "" : "No windows on this floor yet.")
             }
-            href(name: "win_new", page: "windowPage", params: [id: "new", n: now()], title: "Add a window", description: "")
         }
     }
 }
 
-def windowPage(params = null) {
+/** One-off marker logic shared by the editors: returns the id being edited, creating one for "new". */
+String editorTarget(Map params, String kind, String listKey, String seqKey) {
     String key = params?.id ? "${params.id}|${params.n}" : null
-    if (key && key != state.winEditorKey) {
-        state.winEditorKey = key
+    if (key && key != state["${kind}EditorKey"]) {
+        state["${kind}EditorKey"] = key
         String id = params.id as String
         if (id == "new") {
-            List l = (state.windows ?: []) as List
-            state.winSeq = ((state.winSeq ?: 0) as int) + 1
-            while (l.contains(state.winSeq as String)) state.winSeq = (state.winSeq as int) + 1
-            id = state.winSeq as String
+            List l = ((state[listKey] ?: []) as List).collect { it as String }
+            int seq = ((state[seqKey] ?: 0) as int) + 1
+            while (l.contains(seq as String)) seq++
+            state[seqKey] = seq
+            id = seq as String
             l << id
-            state.windows = l
+            state[listKey] = l
+            if (kind == "win" && params.floor) {
+                String f = params.floor as String
+                app.updateSetting("w${id}_floor", [type: "enum", value: f])
+                if (settings["f${f}_size"]) app.updateSetting("w${id}_size", [type: "enum", value: settings["f${f}_size"] as String])
+            }
         }
-        state.winEditing = id
+        state["${kind}Editing"] = id
     }
-    String id = state.winEditing as String
-    if (!id || !((state.windows ?: []) as List).contains(id)) return mainPage()
+    String id = state["${kind}Editing"] as String
+    return id && ((state[listKey] ?: []) as List).collect { it as String }.contains(id) ? id : null
+}
+
+List floorOptions() { floorIds().collect { [(it): floorName(it)] } }
+List sizeOptions() { sizeIds().collect { String z -> [(z): "${sizeName(z)} (${fmtNum(numSetting("z${z}_sill", 0))} to ${fmtNum(numSetting("z${z}_head", 96))} in)"] } }
+
+def windowPage(params = null) {
+    String id = editorTarget(params as Map, "win", "windows", "winSeq")
+    if (!id) return mainPage()
     String p = "w${id}_"
     dynamicPage(name: "windowPage", title: "Window") {
         navRow("mainPage")
+        noticeSection()
         section {
-            input "${p}name", "text", title: "Name (for example: Living room west)", required: false, submitOnChange: true
+            input "${p}name", "text", title: "Name (for example: Living room west 1)", required: false, submitOnChange: true
+            input "${p}floor", "enum", title: "Floor", options: floorOptions(), required: false, submitOnChange: true, width: 6
         }
-        section("Shades on this window") {
-            List opts = shadeOptions()
-            input "${p}blackout", "enum", title: "Blackout shade", options: opts, required: false, submitOnChange: true
-            input "${p}sheer", "enum", title: "Sheer shade", options: opts, required: false, submitOnChange: true
+        section("Wall") {
+            List wopts = wallDirections(houseFront()).collect { [(it.key): it.label] } + [["custom": "Exact degrees (angled or bay window)"]]
+            input "${p}wall", "enum", title: "Which wall the window is on", options: wopts, required: false, submitOnChange: true
+            if (settings["${p}wall"] == "custom") input "${p}facingDeg", "decimal", title: "Degrees from north the glass faces (90 east, 180 south, 270 west)", range: "0..359.99", required: false, submitOnChange: true
+        }
+        section("Size") {
+            input "${p}size", "enum", title: "Window size", options: sizeOptions() + [["custom": "Own measurements"]], required: false, submitOnChange: true
+            if (settings["${p}size"] == "custom") {
+                input "${p}sill", "decimal", title: "Bottom of the glass (inches above the floor)", range: "0..300", required: false, width: 6, submitOnChange: true
+                input "${p}head", "decimal", title: "Top of the glass (inches above the floor)", range: "1..400", required: false, width: 6, submitOnChange: true
+            }
+            input "${p}depth", "decimal", title: "Allowed sun depth in feet (blank = home default of ${fmtNum(homeDepth())} ft; 0 = no sun on the floor)", range: "0..50", required: false
+        }
+        section("Shades") {
+            List opts = shadeOptions(id)
+            input "${p}blackout", "enum", title: "Blackout", options: opts, required: false, submitOnChange: true, width: 6
+            input "${p}sheer", "enum", title: "Sheer", options: opts, required: false, submitOnChange: true, width: 6
+            if (settings["${p}blackout"] || settings["${p}sheer"]) input "btnSwap_${id}", "button", title: "Swap blackout and sheer"
             paragraph "With both, the sheer goes fully down while the sun is on the glass and the blackout lowers just enough to keep the sun within the allowed depth."
-        }
-        section("Which way the glass faces") {
-            input "${p}facing", "enum", title: "Direction", options: COMPASS, required: false, submitOnChange: true
-            if (settings["${p}facing"] == "custom") input "${p}facingDeg", "decimal", title: "Degrees from north (90 east, 180 south, 270 west)", range: "0..359.99", required: false, submitOnChange: true
-            paragraph "To measure: stand with your back to the glass, facing out, and read the heading on your phone's compass app."
-        }
-        section("Window size (inches above the floor)") {
-            input "${p}sill", "decimal", title: "Bottom of the glass", defaultValue: 24, range: "0..300", required: false, width: 6
-            input "${p}head", "decimal", title: "Top of the glass", defaultValue: 96, range: "1..400", required: false, width: 6
-            input "${p}depth", "decimal", title: "Allowed sun depth in feet (blank = home default of ${homeDepth()} ft; 0 = no sun on the floor)", range: "0..50", required: false
         }
         section("Overhang (optional)") {
             paragraph "An eave or awning above the window shades the top of the glass when the sun is high."
@@ -470,6 +756,55 @@ def windowPage(params = null) {
             input "btnRemove_${id}", "button", title: "Remove this window"
         }
     }
+}
+
+/** Shades page: every shade, which window it is on, and a quick way to put the rest on windows. */
+def shadesPage(params = null) {
+    upgradeIfNeeded()
+    applyQuickAssign()
+    dynamicPage(name: "shadesPage", title: "Shades") {
+        navRow("shadesPage")
+        noticeSection()
+        Map use = shadeUse()
+        List all = shadesSorted()
+        List free = all.findAll { !use[it.id as String] }
+        List wopts = windowsSorted().collect { Map w -> [(w.id): "${w.floor ? floorName(w.floor as String) + ' - ' : ''}${w.name}"] }
+        section("Not on a window (${free.size()})") {
+            if (!free) paragraph "Every shade is on a window."
+            else if (!wopts) paragraph "Add a window first, on the Windows page."
+            else {
+                paragraph "Pick a window to put a shade on it. Names with Sheer or Shear become the sheer, anything else the blackout; swap it on the window if that is wrong."
+                free.each { s -> input "assign_${s.id}", "enum", title: htmlEscape(s.displayName as String), options: wopts, required: false, submitOnChange: true, width: 6 }
+            }
+        }
+        section("On windows (${all.size() - free.size()})") {
+            List rows = all.findAll { use[it.id as String] }.collect { s ->
+                Map u = use[s.id as String] as Map
+                Map w = windowFromSettings(u.win as String)
+                "<tr><td style='padding:2px 10px 2px 0'>${htmlEscape(s.displayName as String)}</td><td style='padding:2px 10px'>${htmlEscape((w.floor ? floorName(w.floor as String) + ' - ' : '') + w.name)}</td><td style='padding:2px 0'>${u.role}</td></tr>"
+            }
+            if (rows) paragraph "<table style='border-collapse:collapse'>${rows.join('')}</table>"
+            else paragraph "None yet."
+        }
+        section {
+            paragraph "Only the shades chosen in Settings appear here."
+        }
+    }
+}
+
+/** A Put-on-window pick arrives as a setting; apply it and clear the pick before drawing. */
+def applyQuickAssign() {
+    List errs = []
+    int done = 0
+    settings.keySet().findAll { (it as String).startsWith("assign_") }.toList().each { String k ->
+        String winId = settings[k] as String
+        app.removeSetting(k)
+        if (!winId) return
+        String err = assignShade(k.substring("assign_".length()), winId)
+        if (err) errs << err else done++
+    }
+    if (errs) setNotice(errs.join(" "), true)
+    else if (done) setNotice("Shade added to the window.", false)
 }
 
 /** Plan page: each window's shade positions hour by hour on a chosen date. */
@@ -487,8 +822,8 @@ def planPage(params = null) {
         }
         section("${day.format(DateTimeFormatter.ofPattern('EEEE MMMM d, yyyy'))}") {
             if (!ll) { paragraph "The hub has no location."; return }
-            List ws = windowsList().findAll { it.facing != null && (it.blackoutId || it.sheerId) }
-            if (!ws) { paragraph "Add a window with a direction and a shade first."; return }
+            List ws = windowsSorted().findAll { it.facing != null && (it.blackoutId || it.sheerId) }
+            if (!ws) { paragraph "Add a window with a wall and a shade first."; return }
             paragraph planTable(ws, day, zone, ll, [depth: homeDepth(), heatFactor: heatFactor(), hot: false, cloudy: false])
             paragraph "B = blackout, S = sheer, as percent open (100 = open, 0 = closed). A dash means no sun on that glass. Assumes a clear day that is not hot."
         }
@@ -533,10 +868,33 @@ def logPage(params = null) {
 }
 
 def settingsPage(params = null) {
+    upgradeIfNeeded()
     dynamicPage(name: "settingsPage", title: "Settings", install: true, uninstall: true) {
         navRow("settingsPage")
+        noticeSection()
         section("Shades") {
-            input "shades", "capability.windowShade", title: "Shades this app may use", multiple: true, required: true, submitOnChange: true
+            input "shades", "capability.windowShade", title: "Shades this app may use (choose them all; the Shades page shows which are on windows)", multiple: true, required: true, submitOnChange: true
+        }
+        section("House") {
+            input "houseFront", "enum", title: "Which way the front of the house faces", options: COMPASS, defaultValue: "270", required: false, submitOnChange: true
+            if (settings.houseFront == "custom") input "houseFrontDeg", "decimal", title: "Degrees from north (270 = west)", range: "0..359.99", required: false, submitOnChange: true
+            paragraph "Walls: " + wallDirections(houseFront()).collect { it.label }.join(", ") + ". A window on a wall faces that way. To measure: stand with your back to the front wall, facing out, and read your phone's compass."
+        }
+        section("Floors") {
+            floorIds().each { String f ->
+                int n = windowsList().count { it.floor == f } as int
+                href(name: "floor_${f}", page: "floorPage", params: [id: f, n: now()], width: 4, title: htmlEscape(floorName(f)),
+                     description: "${n} window${n == 1 ? '' : 's'}" + (settings["f${f}_size"] && sizeIds().contains(settings["f${f}_size"] as String) ? " - usually ${htmlEscape(sizeName(settings["f${f}_size"] as String))}" : ""))
+            }
+            href(name: "floor_new", page: "floorPage", params: [id: "new", n: now()], width: 4, title: "+ Add a floor", description: "")
+        }
+        section("Window sizes") {
+            sizeIds().each { String z ->
+                int n = windowsList().count { it.size == z } as int
+                href(name: "size_${z}", page: "sizePage", params: [id: z, n: now()], width: 4, title: htmlEscape(sizeName(z)),
+                     description: "${fmtNum(numSetting("z${z}_sill", 0))} to ${fmtNum(numSetting("z${z}_head", 96))} in - ${n} window${n == 1 ? '' : 's'}")
+            }
+            href(name: "size_new", page: "sizePage", params: [id: "new", n: now()], width: 4, title: "+ Add a window size", description: "")
         }
         section("Protection") {
             input "defaultDepth", "decimal", title: "Allowed sun depth in feet, for windows without their own (0 = no sun on the floor)", defaultValue: 1, range: "0..50", required: false
@@ -560,17 +918,77 @@ def settingsPage(params = null) {
     }
 }
 
+def floorPage(params = null) {
+    String id = editorTarget(params as Map, "floor", "floors", "floorSeq")
+    if (!id) return settingsPage()
+    dynamicPage(name: "floorPage", title: "Floor") {
+        navRow("settingsPage")
+        noticeSection()
+        section {
+            input "f${id}_name", "text", title: "Name", required: false, submitOnChange: true
+            input "f${id}_size", "enum", title: "Usual window size (new windows on this floor start with it)", options: sizeOptions(), required: false, submitOnChange: true
+            int n = windowsList().count { it.floor == id } as int
+            if (n) paragraph "${n} window${n == 1 ? '' : 's'} on this floor. Move them to another floor to remove it."
+            else input "btnFloorRemove_${id}", "button", title: "Remove this floor"
+        }
+    }
+}
+
+def sizePage(params = null) {
+    String id = editorTarget(params as Map, "size", "sizes", "sizeSeq")
+    if (!id) return settingsPage()
+    dynamicPage(name: "sizePage", title: "Window size") {
+        navRow("settingsPage")
+        noticeSection()
+        section {
+            input "z${id}_name", "text", title: "Name (for example: Floor-to-ceiling)", required: false, submitOnChange: true
+            input "z${id}_sill", "decimal", title: "Bottom of the glass (inches above the floor)", range: "0..300", required: false, width: 6
+            input "z${id}_head", "decimal", title: "Top of the glass (inches above the floor)", range: "1..400", required: false, width: 6
+            int n = windowsList().count { it.size == id } as int
+            if (n) paragraph "Used by ${n} window${n == 1 ? '' : 's'}; changing it changes them all. Give them another size to remove it."
+            else input "btnSizeRemove_${id}", "button", title: "Remove this size"
+        }
+    }
+}
+
 def removeWindow(String id) {
-    List l = ((state.windows ?: []) as List).findAll { it != id }
+    List l = ((state.windows ?: []) as List).findAll { it as String != id }
     state.windows = l
     String p = "w${id}_"
-    ["name", "blackout", "sheer", "facing", "facingDeg", "sill", "head", "depth", "ohDepth", "ohGap", "auto"].each { app.removeSetting(p + it) }
+    ["name", "floor", "wall", "size", "blackout", "sheer", "facing", "facingDeg", "sill", "head", "depth", "ohDepth", "ohGap", "auto"].each { app.removeSetting(p + it) }
     state.winEditing = null
     addLog("app", "Removed window ${id}")
 }
 
+def removeFloor(String id) {
+    if (windowsList().any { it.floor == id }) { setNotice("Move this floor's windows first.", true); return }
+    state.floors = floorIds().findAll { it != id }
+    ["name", "size"].each { app.removeSetting("f${id}_" + it) }
+    state.floorEditing = null
+    setNotice("Floor removed.", false)
+}
+
+def removeSize(String id) {
+    if (windowsList().any { it.size == id }) { setNotice("Give its windows another size first.", true); return }
+    state.sizes = sizeIds().findAll { it != id }
+    ["name", "sill", "head"].each { app.removeSetting("z${id}_" + it) }
+    floorIds().each { String f -> if (settings["f${f}_size"] as String == id) app.removeSetting("f${f}_size") }
+    state.sizeEditing = null
+    setNotice("Window size removed.", false)
+}
+
+def swapShades(String id) {
+    String b = settings["w${id}_blackout"] as String
+    String s = settings["w${id}_sheer"] as String
+    if (s) app.updateSetting("w${id}_blackout", [type: "enum", value: s]) else app.removeSetting("w${id}_blackout")
+    if (b) app.updateSetting("w${id}_sheer", [type: "enum", value: b]) else app.removeSetting("w${id}_sheer")
+}
+
 def appButtonHandler(String btn) {
     if (btn.startsWith("btnRemove_")) removeWindow(btn.substring("btnRemove_".length()))
+    else if (btn.startsWith("btnSwap_")) swapShades(btn.substring("btnSwap_".length()))
+    else if (btn.startsWith("btnFloorRemove_")) removeFloor(btn.substring("btnFloorRemove_".length()))
+    else if (btn.startsWith("btnSizeRemove_")) removeSize(btn.substring("btnSizeRemove_".length()))
     else if (btn == "btnPlan_today") state.planDate = null
     else if (btn.startsWith("btnPlan_")) state.planDate = "${Instant.ofEpochMilli(now()).atZone(hubZone()).year}-${btn.substring('btnPlan_'.length())}"
 }
