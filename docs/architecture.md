@@ -43,13 +43,15 @@ Positions inside the app are percent open (100 = open). Hubitat's `windowShade` 
 - **Floors** group windows and give the main page one drawing per floor. Each floor has a usual window size that new windows on it start with.
 - **Window sizes** (sill and head heights) are shared: change one and every window using it follows. "Own measurements" is for a one-off window.
 - **Shade roles** on the Shades page are guessed from the name: Sheer, Shear or Shr means sheer, anything else blackout. A taken role falls back to the other.
+- **Rooms (0.5)** sit inside floors. A window in a room takes the room's floor. The main page has one section per room, with its own drawing, and labels drop the words the window's name shares with the room ("Kitchen West" in "Kitchen" reads "West"; a bare number reads "Window 3"). On upgrade, and after Quick setup step 3, windows without a room are grouped by name: trailing directions, numbers and "window" are dropped, and the rest is the room.
 - **Migration from 0.1** runs once, on the first tick or page draw after deploy: each window goes on the first floor, on the wall matching its old direction (or Exact degrees), with its old sill and head as Own measurements.
 
 ## State and settings
 
 - `state.windows`, `state.floors` and `state.sizes` hold the ids, in order. Details are ordinary settings, so the hub stores them with no Save button:
-  - window `w<id>_`: name, floor, wall, facingDeg, size, sill, head, depth, ohDepth, ohGap, blackout, sheer, auto;
+  - window `w<id>_`: name, floor, room, wall, facingDeg, size, sill, head, depth, ohDepth, ohGap, blackout, sheer, auto;
   - floor `f<id>_`: name, size;
+  - room `r<id>_`: name, floor (0.5; `state.rooms` holds the ids);
   - size `z<id>_`: name, sill, head;
   - `houseFront`, `houseFrontDeg`.
 - Which shades are in use is worked out from the window settings; nothing else records it.

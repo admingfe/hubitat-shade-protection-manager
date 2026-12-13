@@ -6,7 +6,7 @@ A Hubitat app that keeps direct sun off your floors and furniture. Sun fades fab
 
 You set which way the front of the house faces, your floors, and a few named window sizes (for example "Floor-to-ceiling"). Then, for each window:
 
-- which floor and wall it is on (its direction comes from the wall);
+- which room (or floor) and wall it is on (its direction comes from the wall);
 - which size it is;
 - which shades it has (a blackout, a sheer, or both; the Shades page attaches them in one pick each);
 - how far into the room sunlight may reach (for example 1 ft; 0 means no sun on the floor).

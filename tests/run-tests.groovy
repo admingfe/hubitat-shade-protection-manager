@@ -388,7 +388,7 @@ test("hot day lowers the blackout further") { app ->
 
 test("every page renders, and accepts the params map the hub passes") { app ->
     setup(app, false)
-    ["mainPage", "setupPage", "shadesPage", "planPage", "logPage", "settingsPage", "floorPage", "sizePage"].each { app."$it"([:]) }
+    ["mainPage", "setupPage", "shadesPage", "planPage", "logPage", "settingsPage", "floorPage", "sizePage", "roomPage"].each { app."$it"([:]) }
     app.windowPage(app.hrefParams["win_1"])
     assert app.rendered.contains("input:w1_wall")
 }
@@ -855,6 +855,107 @@ test("0.3.0 auto names become place names; names the owner typed stay") { app ->
     app.mainPage([:])
     assert app.settings.w1_name == "Master Bedroom 2"
     assert app.settings.w2_name == "Breakfast nook"
+}
+
+// ------------------------------------------------------------------------------------
+// 0.5: rooms inside floors
+// ------------------------------------------------------------------------------------
+
+def roomSetup = { app ->
+    app.settings.shades = (1..8).collect { new FakeShade(id: "${60 + it}".toString(), displayName: "S${it}".toString()) }
+    app.state.windows = ["1", "2", "3", "4", "5", "6", "7"]
+    [["1", "Den North", "1", "1"], ["2", "Den West", "1", "0"], ["3", "Lounge West 1", "1", "0"], ["4", "Lounge West 2", "1", "0"],
+     ["5", "Galley West", "1", "0"], ["6", "Main Bedroom 1", "2", "0"], ["7", "Main Bedroom 2", "2", "0"]].eachWithIndex { List w, int i ->
+        app.settings["w${w[0]}_name"] = w[1]; app.settings["w${w[0]}_floor"] = w[2]; app.settings["w${w[0]}_wall"] = w[3]
+        app.settings["w${w[0]}_sheer"] = "${61 + i}".toString()
+    }
+    app.state.migrated02 = true; app.state.renamed031 = true
+    app.state.initVersion = "0.4.1"
+    app.clock = at(2027, 6, 21, 12, 0)
+    app.mainPage([:]); app.persist()
+}
+
+test("0.5: room guessed from a window name: drop trailing directions, numbers and the word window") { app ->
+    assert app.roomNameFromWindow("Rec North") == "Rec"
+    assert app.roomNameFromWindow("Living Room West 1") == "Living Room"
+    assert app.roomNameFromWindow("Master Bedroom 3") == "Master Bedroom"
+    assert app.roomNameFromWindow("Kitchen NW") == "Kitchen"
+    assert app.roomNameFromWindow("West window") == null
+    assert app.roomNameFromWindow("Window 4") == null
+    assert app.roomNameFromWindow("Study") == "Study"
+}
+
+test("0.5: upgrading groups windows into rooms by name, each room on its windows' floor, once") { app ->
+    roomSetup(app)
+    List names = app.state.rooms.collect { app.settings["r${it}_name"] }.sort()
+    assert names == ["Den", "Galley", "Lounge", "Main Bedroom"]
+    Map w3 = app.windowFromSettings("3"), w4 = app.windowFromSettings("4"), w6 = app.windowFromSettings("6")
+    assert w3.room && w3.room == w4.room
+    assert app.settings["r${w6.room}_floor"] == "2"
+    app.settings["r${w3.room}_name"] = "Living Room"
+    app.state.initVersion = "0.4.1"; app.mainPage([:])           // a second upgrade makes no new rooms
+    assert app.state.rooms.size() == 4
+}
+
+test("0.5: a window's floor follows its room") { app ->
+    roomSetup(app)
+    String r = app.windowFromSettings("3").room
+    app.settings["r${r}_floor"] = "2"
+    assert app.windowFromSettings("3").floor == "2" && app.windowFromSettings("4").floor == "2"
+}
+
+test("0.5: in a room, labels drop the room's name; a bare number reads Window n") { app ->
+    assert app.shortLabel("Rec North", "Rec Room") == "North"
+    assert app.shortLabel("Living Room West 1", "Living Room") == "West 1"
+    assert app.shortLabel("Master Bedroom 3", "Master Bedroom") == "Window 3"
+    assert app.shortLabel("Breakfast nook", "Kitchen") == "Breakfast nook"
+    assert app.shortLabel("Kitchen", "Kitchen") == "Kitchen"
+}
+
+test("0.5: main page has a section per room, with short labels in the drawing and on the cards") { app ->
+    roomSetup(app)
+    String den = app.windowFromSettings("1").room
+    app.settings["r${den}_name"] = "Den Room"
+    app.rendered.clear(); app.mainPage([:])
+    assert app.rendered.any { it.startsWith("href:<b>North</b>") }
+    assert app.rendered.any { it.startsWith("href:<b>Window 1</b>") }
+    String svg = app.rendered.findAll { it.startsWith("<svg") }.find { it.contains(">North<") }
+    assert svg && svg.contains(">West<") && !svg.contains("Lounge")
+    assert app.hrefParams["win_new_r${den}"]
+}
+
+test("0.5: Add a window in a room puts it in that room, on its floor, with the floor's usual size") { app ->
+    roomSetup(app)
+    String r = app.windowFromSettings("6").room
+    app.windowPage(app.hrefParams["win_new_r${r}"]); app.persist()
+    String id = app.state.windows[-1]
+    assert app.settings["w${id}_room"] == r
+    Map w = app.windowFromSettings(id)
+    assert w.floor == "2" && app.settings["w${id}_size"] == "2"
+}
+
+test("0.5: rooms with windows, and floors with rooms, cannot be removed") { app ->
+    roomSetup(app)
+    String r = app.windowFromSettings("5").room
+    app.appButtonHandler("btnRoomRemove_${r}")
+    assert app.state.rooms.contains(r)
+    app.removeWindow("5")
+    app.appButtonHandler("btnRoomRemove_${r}")
+    assert !app.state.rooms.contains(r)
+    app.removeWindow("6"); app.removeWindow("7")
+    app.appButtonHandler("btnFloorRemove_2")
+    assert app.state.floors.contains("2")
+}
+
+test("0.5: room page and window page render; the window page offers rooms") { app ->
+    roomSetup(app)
+    String r = app.windowFromSettings("1").room
+    app.settingsPage([:])
+    app.roomPage(app.hrefParams["room_${r}"]); app.persist()
+    assert app.rendered.contains("input:r${r}_name".toString())
+    app.windowPage([id: "1", n: 99])
+    assert app.inputs["w1_room"].options.any { (it as Map).containsKey(r) }
+    assert !app.rendered.contains("input:w1_floor")
 }
 
 failures.each { println it }

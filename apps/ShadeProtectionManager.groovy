@@ -23,7 +23,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.4.1"
+@Field static final String APP_VERSION = "0.5.0"
 @Field static final int MAX_LOG = 100
 @Field static final int OWN_TOLERANCE = 5          // percent: a shade within this of where we put it is still ours
 @Field static final long SETTLE_MS = 3L * 60000L   // a shade has this long to reach a commanded position
@@ -47,6 +47,7 @@ preferences {
     page(name: "windowPage")
     page(name: "shadesPage")
     page(name: "floorPage")
+    page(name: "roomPage")
     page(name: "sizePage")
     page(name: "setupPage")
     page(name: "planPage")
@@ -256,6 +257,7 @@ def initialize() {
     }
     migrateWindowsTo02()
     renameAutoNamedWindows()
+    if (state.rooms == null) { state.rooms = []; makeRoomsFromNames() }
     subscribe(location, "systemStart", "systemStartHandler")
     runEvery15Minutes("tick")
     tick()
@@ -412,6 +414,63 @@ List floorIds() { ((state.floors ?: []) as List).collect { it as String } }
 List sizeIds() { ((state.sizes ?: []) as List).collect { it as String } }
 String floorName(String id) { (settings["f${id}_name"] ?: "Floor ${id}") as String }
 String sizeName(String id) { (settings["z${id}_name"] ?: "Size ${id}") as String }
+List roomIds() { ((state.rooms ?: []) as List).collect { it as String } }
+String roomName(String id) { (settings["r${id}_name"] ?: "Room ${id}") as String }
+String roomFloor(String id) { settings["r${id}_floor"] as String }
+/** Rooms on a floor, in name order. */
+List roomsOn(String floor) { roomIds().findAll { roomFloor(it) == floor }.sort { naturalKey(roomName(it)) } }
+
+@Field static final String PLACE_TAIL = /(?i)^(north|south|east|west|n|s|e|w|ne|nw|se|sw|window|windows|\d+)$/
+
+/** The room a window name points to: the name without trailing directions, numbers or "window". */
+String roomNameFromWindow(String name) {
+    List t = (name ?: "").trim().split(/\s+/).findAll { it } as List
+    while (t && (t[-1] as String) ==~ PLACE_TAIL) t.remove(t.size() - 1)
+    return t ? t.join(" ") : null
+}
+
+/** A window's label inside its room: the name without the words it shares with the room's name. */
+String shortLabel(String name, String room) {
+    List w = (name ?: "").trim().split(/\s+/).findAll { it } as List
+    List r = (room ?: "").trim().split(/\s+/).findAll { it } as List
+    int i = 0
+    while (i < w.size() && i < r.size() && (w[i] as String).equalsIgnoreCase(r[i] as String)) i++
+    if (i == 0 || i == w.size()) return name
+    String rest = w.subList(i, w.size()).join(" ")
+    return rest ==~ /\d+/ ? "Window ${rest}" : rest
+}
+
+String newId(String listKey, String seqKey) {
+    List l = ((state[listKey] ?: []) as List).collect { it as String }
+    int seq = ((state[seqKey] ?: 0) as int) + 1
+    while (l.contains(seq as String)) seq++
+    state[seqKey] = seq
+    l << (seq as String)
+    state[listKey] = l
+    return seq as String
+}
+
+/** Put each window that has no room into the room its name points to, on its floor; make rooms as needed. */
+int makeRoomsFromNames() {
+    int n = 0
+    ((state.windows ?: []) as List).each { def wid ->
+        String p = "w${wid}_"
+        if (settings["${p}room"] && roomIds().contains(settings["${p}room"] as String)) return
+        String rn = roomNameFromWindow(settings["${p}name"] as String)
+        String floor = settings["${p}floor"] as String
+        if (!rn) return
+        String r = roomIds().find { roomName(it).equalsIgnoreCase(rn) && roomFloor(it) == floor }
+        if (!r) {
+            r = newId("rooms", "roomSeq")
+            app.updateSetting("r${r}_name", [type: "text", value: rn])
+            if (floor) app.updateSetting("r${r}_floor", [type: "enum", value: floor])
+        }
+        app.updateSetting("${p}room", [type: "enum", value: r])
+        n++
+    }
+    if (n) addLog("app", "Put ${n} window${n == 1 ? '' : 's'} into rooms by name")
+    return n
+}
 
 /** First run: two floors and two window sizes to start from; the owner renames or changes them. */
 def seedFloorsAndSizes() {
@@ -531,7 +590,10 @@ List windowsSorted() {
         int fa = fl.indexOf(a.floor); int fb = fl.indexOf(b.floor)
         if (fa < 0) fa = 9999
         if (fb < 0) fb = 9999
-        fa != fb ? fa <=> fb : naturalKey(a.name as String) <=> naturalKey(b.name as String)
+        if (fa != fb) return fa <=> fb
+        String ra = a.room ? naturalKey(roomName(a.room as String)) : "~"
+        String rb = b.room ? naturalKey(roomName(b.room as String)) : "~"
+        ra != rb ? ra <=> rb : naturalKey(a.name as String) <=> naturalKey(b.name as String)
     }
 }
 
@@ -552,9 +614,12 @@ Map windowFromSettings(String id) {
     boolean named = size && size != "custom" && sizeIds().contains(size)
     double sill = named ? numSetting("z${size}_sill", 0) : numSetting("${p}sill", 24)
     double head = named ? numSetting("z${size}_head", 96) : numSetting("${p}head", 96)
+    String room = settings["${p}room"] as String
+    if (room && !roomIds().contains(room)) room = null
     return [id: id,
             name: (settings["${p}name"] ?: "Window ${id}") as String,
-            floor: settings["${p}floor"] as String,
+            room: room,
+            floor: room ? roomFloor(room) : settings["${p}floor"] as String,
             wall: wall,
             facing: facing,
             size: size,
@@ -830,15 +895,31 @@ def mainPage(params = null) {
         List fl = floorIds()
         (fl + [null]).each { String fid ->
             List fws = ws.findAll { fid == null ? !fl.contains(it.floor) : it.floor == fid }
-            if (fid == null && !fws) return
-            section(fid ? floorName(fid) : "No floor") {
-                if (fws) paragraph floorSvg(fws, sun, env)
-                fws.each { Map w ->
+            List rooms = fid ? roomsOn(fid) : []
+            rooms.each { String r ->
+                List rws = fws.findAll { it.room == r }
+                String rn = roomName(r)
+                section("${floorName(fid)}: ${rn}") {
+                    if (rws) paragraph floorSvg(rws.collect { it + [name: shortLabel(it.name as String, rn)] }, sun, env)
+                    rws.each { Map w ->
+                        href(name: "win_${w.id}", page: "windowPage", params: [id: w.id, n: now()], width: 4,
+                             title: "<b>${htmlEscape(shortLabel(w.name as String, rn))}</b>", description: windowSummary(w, sun, env))
+                    }
+                    href(name: "win_new_r${r}", page: "windowPage", params: [id: "new", n: now(), floor: fid, room: r], width: 4,
+                         title: "+ Add a window here", description: rws ? "" : "No windows in this room yet.")
+                }
+            }
+            List loose = fws.findAll { !it.room }
+            if (fid == null && !loose) return
+            if (rooms && !loose) return
+            section(fid ? (rooms ? "${floorName(fid)}: other windows" : floorName(fid)) : "No floor") {
+                if (loose) paragraph floorSvg(loose, sun, env)
+                loose.each { Map w ->
                     href(name: "win_${w.id}", page: "windowPage", params: [id: w.id, n: now()], width: 4,
                          title: "<b>${htmlEscape(w.name as String)}</b>", description: windowSummary(w, sun, env))
                 }
                 if (fid) href(name: "win_new_${fid}", page: "windowPage", params: [id: "new", n: now(), floor: fid], width: 4,
-                              title: "+ Add a window here", description: fws ? "" : "No windows on this floor yet.")
+                              title: "+ Add a window here", description: loose ? "" : "No windows on this floor yet.")
             }
         }
     }
@@ -858,6 +939,8 @@ String editorTarget(Map params, String kind, String listKey, String seqKey) {
             id = seq as String
             l << id
             state[listKey] = l
+            if (kind == "win" && params.room && roomIds().contains(params.room as String)) app.updateSetting("w${id}_room", [type: "enum", value: params.room as String])
+            if (kind == "room" && params.floor) app.updateSetting("r${id}_floor", [type: "enum", value: params.floor as String])
             if (kind == "win" && params.floor) {
                 String f = params.floor as String
                 app.updateSetting("w${id}_floor", [type: "enum", value: f])
@@ -871,6 +954,13 @@ String editorTarget(Map params, String kind, String listKey, String seqKey) {
 }
 
 List floorOptions() { floorIds().collect { [(it): floorName(it)] } }
+/** Rooms grouped by floor, for a dropdown. */
+List roomOptions() {
+    List out = []
+    floorIds().each { String f -> roomsOn(f).each { String r -> out << [(r): "${floorName(f)}: ${roomName(r)}"] } }
+    roomIds().findAll { !floorIds().contains(roomFloor(it)) }.each { String r -> out << [(r): roomName(r)] }
+    return out
+}
 List sizeOptions() { sizeIds().collect { String z -> [(z): "${sizeName(z)} (${fmtNum(numSetting("z${z}_sill", 0))} to ${fmtNum(numSetting("z${z}_head", 96))} in)"] } }
 
 def windowPage(params = null) {
@@ -883,7 +973,10 @@ def windowPage(params = null) {
         noticeSection()
         section {
             input "${p}name", "text", title: "Name (for example: Living room west 1)", required: false, submitOnChange: true
-            input "${p}floor", "enum", title: "Floor", options: floorOptions(), required: false, submitOnChange: true, width: 6
+            List ro = roomOptions()
+            if (ro) input "${p}room", "enum", title: "Room", options: ro, required: false, submitOnChange: true, width: 6
+            String rm = settings["${p}room"] as String
+            if (!rm || !roomIds().contains(rm)) input "${p}floor", "enum", title: "Floor", options: floorOptions(), required: false, submitOnChange: true, width: 6
         }
         section("Wall") {
             List wopts = wallDirections(houseFront()).collect { [(it.key): it.label] } + [["custom": "Exact degrees (angled or bay window)"]]
@@ -1049,6 +1142,18 @@ def settingsPage(params = null) {
             }
             href(name: "floor_new", page: "floorPage", params: [id: "new", n: now()], width: 4, title: "+ Add a floor", description: "")
         }
+        section("Rooms") {
+            (floorIds() + [null]).each { String f ->
+                List rs = f ? roomsOn(f) : roomIds().findAll { !floorIds().contains(roomFloor(it)) }
+                rs.each { String r ->
+                    int n = windowsList().count { it.room == r } as int
+                    href(name: "room_${r}", page: "roomPage", params: [id: r, n: now()], width: 4, title: htmlEscape(roomName(r)),
+                         description: "${f ? htmlEscape(floorName(f)) : 'No floor'} - ${n} window${n == 1 ? '' : 's'}")
+                }
+            }
+            href(name: "room_new", page: "roomPage", params: [id: "new", n: now(), floor: floorIds() ? floorIds()[0] : null], width: 4, title: "+ Add a room", description: "")
+            input "btnRoomsFromNames", "button", title: "Put windows without a room into rooms, by their names"
+        }
         section("Window sizes") {
             sizeIds().each { String z ->
                 int n = windowsList().count { it.size == z } as int
@@ -1100,6 +1205,22 @@ def floorPage(params = null) {
     }
 }
 
+def roomPage(params = null) {
+    String id = editorTarget(params as Map, "room", "rooms", "roomSeq")
+    if (!id) return settingsPage()
+    dynamicPage(name: "roomPage", title: "Room") {
+        navRow("settingsPage")
+        noticeSection()
+        section {
+            input "r${id}_name", "text", title: "Name (for example: Kitchen)", required: false, submitOnChange: true
+            input "r${id}_floor", "enum", title: "Floor", options: floorOptions(), required: false, submitOnChange: true
+            List ws = windowsList().findAll { it.room == id }
+            if (ws) paragraph "Windows: " + ws.collect { htmlEscape(it.name as String) }.sort { naturalKey(it) }.join(", ") + ". Move them to another room to remove this one."
+            else input "btnRoomRemove_${id}", "button", title: "Remove this room"
+        }
+    }
+}
+
 def sizePage(params = null) {
     String id = editorTarget(params as Map, "size", "sizes", "sizeSeq")
     if (!id) return settingsPage()
@@ -1121,17 +1242,26 @@ def removeWindow(String id) {
     List l = ((state.windows ?: []) as List).findAll { it as String != id }
     state.windows = l
     String p = "w${id}_"
-    ["name", "floor", "wall", "size", "combine", "blackout", "sheer", "facing", "facingDeg", "sill", "head", "depth", "ohDepth", "ohGap", "auto"].each { app.removeSetting(p + it) }
+    ["name", "floor", "room", "wall", "size", "combine", "blackout", "sheer", "facing", "facingDeg", "sill", "head", "depth", "ohDepth", "ohGap", "auto"].each { app.removeSetting(p + it) }
     state.winEditing = null
     addLog("app", "Removed window ${id}")
 }
 
 def removeFloor(String id) {
     if (windowsList().any { it.floor == id }) { setNotice("Move this floor's windows first.", true); return }
+    if (roomIds().any { roomFloor(it) == id }) { setNotice("Move or remove this floor's rooms first.", true); return }
     state.floors = floorIds().findAll { it != id }
     ["name", "size"].each { app.removeSetting("f${id}_" + it) }
     state.floorEditing = null
     setNotice("Floor removed.", false)
+}
+
+def removeRoom(String id) {
+    if (windowsList().any { it.room == id }) { setNotice("Move this room's windows first.", true); return }
+    state.rooms = roomIds().findAll { it != id }
+    ["name", "floor"].each { app.removeSetting("r${id}_" + it) }
+    state.roomEditing = null
+    setNotice("Room removed.", false)
 }
 
 def removeSize(String id) {
@@ -1168,6 +1298,8 @@ def appButtonHandler(String btn) {
     else if (btn.startsWith("btnSwap_")) swapShades(btn.substring("btnSwap_".length()))
     else if (btn.startsWith("btnFloorRemove_")) removeFloor(btn.substring("btnFloorRemove_".length()))
     else if (btn.startsWith("btnSizeRemove_")) removeSize(btn.substring("btnSizeRemove_".length()))
+    else if (btn.startsWith("btnRoomRemove_")) removeRoom(btn.substring("btnRoomRemove_".length()))
+    else if (btn == "btnRoomsFromNames") { int n = makeRoomsFromNames(); setNotice(n ? "Put ${n} window${n == 1 ? '' : 's'} into rooms." : "Every window whose name names a room is already in one.", false) }
     else if (btn == "btnPlan_today") state.planDate = null
     else if (btn.startsWith("btnPlan_")) state.planDate = "${Instant.ofEpochMilli(now()).atZone(hubZone()).year}-${btn.substring('btnPlan_'.length())}"
 }
@@ -1236,7 +1368,7 @@ int createWindowsFromShades() {
         app.updateSetting("w${id}_${guessRole(s.displayName as String)}", [type: "enum", value: devId])
         made++
     }
-    if (made) addLog("app", "Quick setup added ${made} window${made == 1 ? '' : 's'}, one per shade")
+    if (made) { addLog("app", "Quick setup added ${made} window${made == 1 ? '' : 's'}, one per shade"); makeRoomsFromNames() }
     return made
 }
 
