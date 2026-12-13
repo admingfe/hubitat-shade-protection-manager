@@ -53,8 +53,10 @@ abstract class HubitatAppBase extends Script {
     def subscribe(Object... a) { subscriptions << a.toList() }
     def unsubscribe() { subscriptions.clear() }
     def unschedule() { scheduled.clear() }
+    def unschedule(String h) { scheduled.removeAll { it.handler == h } }
     def runEvery15Minutes(String h) { scheduled << [every15: h] }
     def schedule(String cron, String h) { scheduled << [cron: cron, handler: h] }
+    def runOnce(Date d, String h, Map o = [:]) { scheduled.removeAll { it.handler == h }; scheduled << [at: d.time, handler: h] }
     def runIn(Number sec, String h, Map o = [:]) { scheduled.removeAll { it.handler == h }; scheduled << [at: clock + sec * 1000L, handler: h] }
 
     def dynamicPage(Map m, Closure c) { rendered << "page:" + m.name; c.call(); return m.name }
@@ -705,6 +707,87 @@ test("no shades chosen at all removes nothing (a glitch must not wipe the setup)
     app.settings.shades = []
     app.pruneRemovedShades()
     assert app.state.windows == ["1"] && app.settings.w1_blackout == "11"
+}
+
+test("0.4: lowest blackout position applies only when a sheer is on the same window") { app ->
+    Map both = west + [blackoutId: "1", sheerId: "2"]
+    Map env = [depth: 1.0d, heatFactor: 0.5d, hot: false, cloudy: false, blackoutFloor: 40]
+    Map p = app.planWindow(both, sun45, env)
+    assert p.sheer == 0 && p.blackout == 40              // geometry says 0; the floor keeps it 40% open
+    assert app.planWindow(west + [blackoutId: "1"], sun45, env).blackout == 0
+    assert app.planWindow(both, [az: 270.0d, alt: 80.0d], env + [depth: 2.0d]).blackout == 100   // above the floor: unchanged
+}
+
+test("0.4: default allowed depth is 4 ft; an untouched 1 ft from earlier versions becomes 4 once") { app ->
+    assert app.homeDepth() == 4.0d
+    app.settings.defaultDepth = 1
+    app.state.initVersion = "0.3.2"
+    app.clock = at(2027, 6, 21, 12, 0)
+    app.initialize()
+    assert app.settings.defaultDepth == 4
+    app.settings.defaultDepth = 1                          // chosen again by the owner: kept
+    app.initialize()
+    assert app.settings.defaultDepth == 1
+}
+
+test("0.4: one button turns automatic on (or off) for every window") { app ->
+    setup(app, false)
+    app.state.windows = ["1", "2"]
+    app.settings.w2_floor = "1"
+    app.appButtonHandler("btnAllAuto")
+    assert app.settings.w1_auto == true && app.settings.w2_auto == true
+    app.appButtonHandler("btnAllPreview")
+    assert app.settings.w1_auto == false && app.settings.w2_auto == false
+    app.rendered.clear(); app.mainPage([:])
+    assert app.rendered.contains("input:btnAllAuto")
+}
+
+test("a window with no wall is never moved (it must not be treated as facing north)") { app ->
+    Map d = setup(app, true)
+    d.b.commands.clear(); d.s.commands.clear()
+    d.b.pos = 100; d.s.pos = 100; app.state.own = [:]
+    app.settings.remove("w1_wall"); app.settings.remove("w1_facing")
+    app.clock = at(2027, 6, 22, 6, 30)                     // early sun from the north-east
+    app.tick()
+    assert d.b.commands == [] && d.s.commands == []
+}
+
+test("sunset in LA on June 21 is about 8:08 PM") { app ->
+    long ss = app.sunsetMs(LAT, LON, at(2027, 6, 21, 9, 0), LA)
+    assert Math.abs(ss - at(2027, 6, 21, 20, 8)) <= 5 * 60000L
+}
+
+test("open before sunset: scheduled for 10 minutes before today's sunset, or tomorrow's once passed") { app ->
+    setup(app, false)
+    app.settings.openBeforeSunset = true
+    app.clock = at(2027, 6, 21, 12, 0); app.initialize()
+    long t = app.scheduled.find { it.handler == "openForEvening" }.at
+    assert t == app.sunsetMs(LAT, LON, app.clock, LA) - 10 * 60000L
+    app.clock = at(2027, 6, 21, 20, 30); app.initialize()
+    assert app.scheduled.find { it.handler == "openForEvening" }.at > at(2027, 6, 22, 19, 0)
+    app.settings.openBeforeSunset = false; app.initialize()
+    assert !app.scheduled.any { it.handler == "openForEvening" }
+}
+
+test("open before sunset opens every automatic shade, leaves preview windows, and the sun loop stays off until morning") { app ->
+    Map d = setup(app, true)                                  // 5 PM: lowered by the first tick
+    assert d.b.pos < 100 && d.s.pos == 0
+    app.settings.openBeforeSunset = true
+    app.clock = app.sunsetMs(LAT, LON, app.clock, LA) - 10 * 60000L
+    app.openForEvening(); app.persist()
+    assert d.b.pos == 100 && d.s.pos == 100
+    assert app.state.log.any { it.msg.contains("before sunset") }
+    assert app.scheduled.find { it.handler == "openForEvening" }.at > app.clock + 20 * 3600000L
+    app.clock = app.clock + 5 * 60000L; app.tick()           // sun still on the glass: no re-lowering
+    assert d.b.pos == 100 && d.s.pos == 100
+}
+
+test("open before sunset never moves a preview window") { app ->
+    Map d = setup(app, false)
+    d.b.pos = 30; d.s.pos = 0
+    app.settings.openBeforeSunset = true
+    app.openForEvening()
+    assert d.b.commands == [] && d.s.commands == []
 }
 
 test("a fresh install opens on quick setup") { app ->

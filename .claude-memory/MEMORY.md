@@ -1,4 +1,5 @@
 - [reference_groovy_named_ctor_calls_setters](reference_groovy_named_ctor_calls_setters.md) - A test fake with field `position` and a `setPosition` command: named-arg construction calls the command
 - [project_hub_shades_spike](project_hub_shades_spike.md) - Live hub shades are Lutron (100 = open, setPosition works); app code id 406; no outdoor lux sensor
 - [reference_groovy_space_paren_call](reference_groovy_space_paren_call.md) - `paragraph (x).collect {}` calls paragraph(x) first; build the value in a variable
+- [reference_hubitat_button_endpoint](reference_hubitat_button_endpoint.md) - Press an app button from a script: POST /installedapp/btn; never script update/json
 - Hubitat page lessons (href params, redraws, button before values) are in ..\hubitat-advanced-lockcodemanager\.claude-memory and apply here too.

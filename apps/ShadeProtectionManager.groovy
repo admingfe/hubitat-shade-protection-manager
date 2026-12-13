@@ -23,7 +23,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.3.2"
+@Field static final String APP_VERSION = "0.4.0"
 @Field static final int MAX_LOG = 100
 @Field static final int OWN_TOLERANCE = 5          // percent: a shade within this of where we put it is still ours
 @Field static final long SETTLE_MS = 3L * 60000L   // a shade has this long to reach a commanded position
@@ -153,6 +153,24 @@ Integer openPercentFor(Map w, Map sun, double depthFt) {
     return (int) Math.floor((allowedTop - sill) / (head - sill) * 100.0d)
 }
 
+/** Sunset (the sun's apparent centre on the horizon) on the local day containing dayMs; null if it never sets. */
+Long sunsetMs(double lat, double lon, long dayMs, ZoneId zone) {
+    LocalDate d = Instant.ofEpochMilli(dayMs).atZone(zone).toLocalDate()
+    long lo = ZonedDateTime.of(d.year, d.monthValue, d.dayOfMonth, 12, 0, 0, 0, zone).toInstant().toEpochMilli()
+    long hi = lo
+    int steps = 0
+    while ((sunPosition(lat, lon, hi).alt as double) > 0) {
+        lo = hi
+        hi += 10L * 60000L
+        if (++steps > 72) return null
+    }
+    while (hi - lo > 1000L) {
+        long mid = (long) ((lo + hi) / 2)
+        if ((sunPosition(lat, lon, mid).alt as double) > 0) lo = mid else hi = mid
+    }
+    return hi
+}
+
 /** Rounded down to steps of 5 so the shades do not chase every small change. */
 int step5(int pct) { Math.max(0, Math.min(100, ((int) (pct / 5)) * 5)) }
 
@@ -172,7 +190,10 @@ Map planWindow(Map w, Map sun, Map env) {
     boolean hasS = w.sheerId as boolean
     if (hasB && hasS) {
         r.sheer = 0                       // sheer fully down while the sun is on the glass
-        r.blackout = step5(hotGeo)
+        // The sheer filters what gets through, so the blackout need not close all the way.
+        // On hot days the floor scales down with the depth, so the blackout can still close further.
+        double hf = env.hot ? ((env.heatFactor != null ? env.heatFactor : 0.5d) as double) : 1.0d
+        r.blackout = Math.max(step5(hotGeo), step5((int) Math.round(((env.blackoutFloor ?: 0) as int) * hf)))
     } else if (hasB) {
         r.blackout = step5(hotGeo)
     } else if (hasS) {
@@ -227,6 +248,12 @@ def initialize() {
     if (state.hold == null) state.hold = [:]
     if (state.log == null) state.log = []
     seedFloorsAndSizes()
+    scheduleEveningOpen()
+    if (state.depth04 == null) {
+        // 1 ft was the old default and closed floor-to-ceiling glass all afternoon; 4 ft keeps rooms light.
+        if (settings.defaultDepth != null && (settings.defaultDepth as double) == 1.0d) app.updateSetting("defaultDepth", [type: "decimal", value: 4])
+        state.depth04 = true
+    }
     migrateWindowsTo02()
     renameAutoNamedWindows()
     subscribe(location, "systemStart", "systemStartHandler")
@@ -234,7 +261,7 @@ def initialize() {
     tick()
 }
 
-def systemStartHandler(evt) { tick() }
+def systemStartHandler(evt) { scheduleEveningOpen(); tick() }
 
 /**
  * Shades taken out of Settings: drop them from their windows, and remove a window whose every
@@ -273,7 +300,7 @@ Map hubLatLon() {
 }
 
 Map envNow() {
-    Map env = [depth: homeDepth(), heatFactor: heatFactor(), hot: false, cloudy: false]
+    Map env = [depth: homeDepth(), heatFactor: heatFactor(), hot: false, cloudy: false, blackoutFloor: blackoutFloor()]
     if (settings.tempSensor && settings.hotAbove != null) {
         def tv = settings.tempSensor.currentValue("temperature")
         if (tv != null && (tv as double) >= (settings.hotAbove as double)) env.hot = true
@@ -285,7 +312,8 @@ Map envNow() {
     return env
 }
 
-double homeDepth() { settings.defaultDepth != null ? settings.defaultDepth as double : 1.0d }
+double homeDepth() { settings.defaultDepth != null ? settings.defaultDepth as double : 4.0d }
+int blackoutFloor() { settings.blackoutFloor != null ? settings.blackoutFloor as int : 40 }
 double heatFactor() { settings.heatPercent != null ? (settings.heatPercent as double) / 100.0d : 0.5d }
 int moveThreshold() { settings.moveThreshold != null ? settings.moveThreshold as int : 10 }
 int holdMinutes() { settings.holdMinutes != null ? settings.holdMinutes as int : 120 }
@@ -306,9 +334,14 @@ def tick() {
     Map sun = sunPosition(ll.lat as double, ll.lon as double, t)
     Map env = envNow()
     String today = Instant.ofEpochMilli(t).atZone(hubZone()).toLocalDate().toString()
+    if (settings.openBeforeSunset) {
+        Long oa = eveningOpenAt(t)
+        if (oa != null && t >= oa) return   // opened for the evening: leave the shades until tomorrow
+    }
     Map own = state.own ?: [:]
     Map hold = state.hold ?: [:]
     windowsList().each { Map w ->
+        if (w.facing == null) return       // no wall yet: its direction is unknown, so never move it
         Map plan = planWindow(w, sun, env)
         [[w.blackoutId, "blackout", plan.blackout], [w.sheerId, "sheer", plan.sheer]].each { row ->
             String devId = row[0] as String
@@ -431,6 +464,45 @@ def migrateWindowsTo02() {
         }
     }
     state.migrated02 = true
+}
+
+/** When the evening opening happens on the day containing t: sunset minus the chosen minutes. */
+Long eveningOpenAt(long t) {
+    Map ll = hubLatLon()
+    if (!ll) return null
+    Long ss = sunsetMs(ll.lat as double, ll.lon as double, t, hubZone())
+    if (ss == null) return null
+    int m = settings.openBeforeMin != null ? settings.openBeforeMin as int : 10
+    return ss - m * 60000L
+}
+
+def scheduleEveningOpen() {
+    unschedule("openForEvening")
+    if (!settings.openBeforeSunset) return
+    long t = now()
+    Long at = eveningOpenAt(t)
+    if (at == null || at <= t) at = eveningOpenAt(t + 24L * 3600000L)
+    if (at != null) runOnce(new Date(at), "openForEvening", [overwrite: true])
+}
+
+/** Open every shade of every automatic window before sunset, then wait for tomorrow. */
+def openForEvening() {
+    if (!settings.openBeforeSunset) return
+    Map own = state.own ?: [:]
+    windowsList().findAll { it.auto }.each { Map w ->
+        [[w.blackoutId, "blackout"], [w.sheerId, "sheer"]].each { row ->
+            String devId = row[0] as String
+            def dev = devId ? shadeById(devId) : null
+            if (!dev) return
+            own.remove(devId)
+            int cur = toOpenPct(dev.currentValue("position"))
+            if (cur >= 100) return
+            dev.setPosition(toDevicePos(100))
+            addLog(w.name as String, "${row[1]} ${cur}% -> 100% open (before sunset)")
+        }
+    }
+    state.own = own
+    scheduleEveningOpen()
 }
 
 def shadeById(String id) { (settings.shades ?: []).find { it.id as String == id } }
@@ -731,6 +803,8 @@ def mainPage(params = null) {
             href(name: "nav_shadesCount", page: "shadesPage", params: [:], title: "Shades: ${used} of ${total} on windows" + (total - used ? " - <b>${total - used} not used</b>" : ""),
                  description: "Attach shades to windows")
             href(name: "nav_setup", page: "setupPage", params: [step: 1, n: now()], title: "Quick setup", description: "Pick shades, floors, one window per shade, then walls and sizes")
+            input "btnAllAuto", "button", title: "Automatic for every window", width: 6
+            input "btnAllPreview", "button", title: "Preview only for every window", width: 6
         }
         List ws = windowsSorted()
         List fl = floorIds()
@@ -891,7 +965,7 @@ def planPage(params = null) {
             if (!ll) { paragraph "The hub has no location."; return }
             List ws = windowsSorted().findAll { it.facing != null && (it.blackoutId || it.sheerId) }
             if (!ws) { paragraph "Add a window with a wall and a shade first."; return }
-            paragraph planTable(ws, day, zone, ll, [depth: homeDepth(), heatFactor: heatFactor(), hot: false, cloudy: false])
+            paragraph planTable(ws, day, zone, ll, [depth: homeDepth(), heatFactor: heatFactor(), hot: false, cloudy: false, blackoutFloor: blackoutFloor()])
             paragraph "B = blackout, S = sheer, as percent open (100 = open, 0 = closed). A dash means no sun on that glass. Assumes a clear day that is not hot."
         }
     }
@@ -964,9 +1038,14 @@ def settingsPage(params = null) {
             href(name: "size_new", page: "sizePage", params: [id: "new", n: now()], width: 4, title: "+ Add a window size", description: "")
         }
         section("Protection") {
-            input "defaultDepth", "decimal", title: "Allowed sun depth in feet, for windows without their own (0 = no sun on the floor)", defaultValue: 1, range: "0..50", required: false
+            input "defaultDepth", "decimal", title: "Allowed sun depth in feet, for windows without their own (0 = no sun on the floor)", defaultValue: 4, range: "0..50", required: false
+            input "blackoutFloor", "number", title: "Where a window has a sheer too: while the sheer is down, never close the blackout below (percent open)", defaultValue: 40, range: "0..100", required: false
             input "moveThreshold", "number", title: "Move a shade only when the change is at least (percent)", defaultValue: 10, range: "5..50", required: false
             input "holdMinutes", "number", title: "After someone moves a shade by hand, leave it alone for (minutes)", defaultValue: 120, range: "0..1440", required: false
+        }
+        section("Evening") {
+            input "openBeforeSunset", "bool", title: "Open every automatic shade before sunset", defaultValue: false, submitOnChange: true
+            if (settings.openBeforeSunset) input "openBeforeMin", "number", title: "Minutes before sunset", defaultValue: 10, range: "0..120", required: false
         }
         section("Hot days (optional)") {
             input "tempSensor", "capability.temperatureMeasurement", title: "Temperature sensor (indoor or outdoor)", required: false
@@ -1044,6 +1123,13 @@ def removeSize(String id) {
     setNotice("Window size removed.", false)
 }
 
+def setAllAuto(boolean on) {
+    List ids = ((state.windows ?: []) as List).collect { it as String }
+    ids.each { app.updateSetting("w${it}_auto", [type: "bool", value: on]) }
+    addLog("app", on ? "Automatic turned on for all ${ids.size()} windows" : "Every window set to preview only")
+    setNotice(on ? "Automatic is on for every window. Windows still missing a wall are left alone." : "Every window is preview only; nothing will move.", false)
+}
+
 def swapShades(String id) {
     String b = settings["w${id}_blackout"] as String
     String s = settings["w${id}_sheer"] as String
@@ -1052,6 +1138,7 @@ def swapShades(String id) {
 }
 
 def appButtonHandler(String btn) {
+    if (btn == "btnAllAuto" || btn == "btnAllPreview") { setAllAuto(btn == "btnAllAuto"); return }
     if (btn == "btnWizNext") { state.wizStep = wizStep() + 1; return }
     if (btn == "btnWizBack") { state.wizStep = wizStep() - 1; return }
     if (btn == "btnWizAddFloor") { addFloorQuick(); return }
