@@ -23,7 +23,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.3.0"
+@Field static final String APP_VERSION = "0.3.1"
 @Field static final int MAX_LOG = 100
 @Field static final int OWN_TOLERANCE = 5          // percent: a shade within this of where we put it is still ours
 @Field static final long SETTLE_MS = 3L * 60000L   // a shade has this long to reach a commanded position
@@ -228,6 +228,7 @@ def initialize() {
     if (state.log == null) state.log = []
     seedFloorsAndSizes()
     migrateWindowsTo02()
+    renameAutoNamedWindows()
     subscribe(location, "systemStart", "systemStartHandler")
     runEvery15Minutes("tick")
     tick()
@@ -609,43 +610,80 @@ String windowSummary(Map w, Map sun, Map env) {
 String floorSvg(List ws, Map sun, Map env) {
     Map bySide = [0: [], 1: [], 2: [], 3: []]
     ws.findAll { it.facing != null }.each { Map w -> bySide[((int) Math.round(mod360(w.facing as double) / 90.0d)) % 4] << w }
-    // The box grows with the busiest side wall, so its window labels never overlap or spill out.
+    // Full names: side-wall labels sit outside the box at their full width; top and bottom labels
+    // alternate between two rows when one row is too tight. Only names over MAX_LABEL are cut.
     int sideMax = Math.max((bySide[1] as List).size(), (bySide[3] as List).size())
-    int x0 = 70, y0 = 40, bw = 300, bh = Math.max(180, (sideMax + 1) * 26)
-    int cyMid = y0 + (int) (bh / 2)
-    StringBuilder sb = new StringBuilder("<svg viewBox='0 0 440 ${bh + 80}' style='width:100%;max-width:520px;font-family:sans-serif;font-size:11px'>")
+    int bw = 320
+    int bh = Math.max(180, (sideMax + 1) * 26)
+    int westW = ((bySide[3] as List).collect { labelWidth(it.name as String) }.max() ?: 0) as int
+    int eastW = ((bySide[1] as List).collect { labelWidth(it.name as String) }.max() ?: 0) as int
+    int topRows = rowsNeeded(bySide[0] as List, bw), botRows = rowsNeeded(bySide[2] as List, bw)
+    int x0 = Math.max(30, westW + 20)
+    int y0 = 34 + topRows * 24
+    int width = x0 + bw + Math.max(30, eastW + 20)
+    int height = y0 + bh + 20 + botRows * 24
+    int midX = x0 + (int) (bw / 2), midY = y0 + (int) (bh / 2)
+    StringBuilder sb = new StringBuilder("<svg viewBox='0 0 ${width} ${height}' style='width:100%;max-width:${Math.max(520, width)}px;font-family:sans-serif;font-size:12px'>")
     sb.append("<rect x='${x0}' y='${y0}' width='${bw}' height='${bh}' fill='#f4f1ea' stroke='#666' stroke-width='2'/>")
-    sb.append("<text x='220' y='14' text-anchor='middle' fill='#888'>N</text>")
+    sb.append("<text x='${midX}' y='14' text-anchor='middle' fill='#888'>N</text>")
     if ((sun.alt as double) > 0) {
         double a = rad(sun.az as double)
-        int cx = 220, cy = cyMid
-        int ex = cx + (int) Math.round(Math.sin(a) * 120), ey = cy - (int) Math.round(Math.cos(a) * 120)
-        sb.append("<line x1='${cx}' y1='${cy}' x2='${ex}' y2='${ey}' stroke='#f0a020' stroke-width='2' stroke-dasharray='4 3'/>")
+        int r = (int) (Math.min(bw, bh) / 2) - 12
+        int ex = midX + (int) Math.round(Math.sin(a) * r), ey = midY - (int) Math.round(Math.cos(a) * r)
+        sb.append("<line x1='${midX}' y1='${midY}' x2='${ex}' y2='${ey}' stroke='#f0a020' stroke-width='2' stroke-dasharray='4 3'/>")
         sb.append("<circle cx='${ex}' cy='${ey}' r='9' fill='#ffcc33' stroke='#f0a020'/>")
     }
     bySide.each { int side, List list ->
         int n = list.size()
+        int rows = side == 0 ? topRows : (side == 2 ? botRows : 1)
         list.eachWithIndex { Map w, int i ->
             boolean lit = (w.blackoutId || w.sheerId) && planWindow(w, sun, env).onGlass
-            double frac = (i + 1) / (double) (n + 1)
-            int along = side == 0 || side == 2 ? bw : bh
-            int pw = Math.max(30, Math.min(84, (int) (along / (double) (n + 1)) - 4))
-            if (side == 1 || side == 3) pw = 84
-            int cx, cy
-            if (side == 0) { cx = x0 + (int) (bw * frac); cy = y0 }
-            else if (side == 2) { cx = x0 + (int) (bw * frac); cy = y0 + bh }
-            else if (side == 1) { cx = x0 + bw; cy = y0 + (int) (bh * frac) }
-            else { cx = x0; cy = y0 + (int) (bh * frac) }
-            int maxChars = Math.max(3, (int) ((pw - 6) / 6.2d))
-            String label = w.name as String
-            if (label.length() > maxChars) label = label.substring(0, maxChars - 1) + "."
             String fill = lit ? "#ffd7a0" : (w.blackoutId || w.sheerId ? "#dfe9f5" : "#eee")
-            sb.append("<rect x='${cx - pw / 2}' y='${cy - 10}' width='${pw}' height='20' rx='4' fill='${fill}' stroke='#557'/>")
-            sb.append("<text x='${cx}' y='${cy + 4}' text-anchor='middle'>${htmlEscape(label)}</text>")
+            String label = labelText(w.name as String)
+            int pw = labelWidth(w.name as String)
+            double frac = (i + 1) / (double) (n + 1)
+            int rx, ry, wx1, wy1, wx2, wy2   // label box corner, and the tick drawn on the wall
+            if (side == 1 || side == 3) {
+                int cy = y0 + (int) (bh * frac)
+                rx = side == 3 ? x0 - 8 - pw : x0 + bw + 8
+                ry = cy - 10
+                wx1 = side == 3 ? x0 - 8 : x0 + bw; wx2 = side == 3 ? x0 : x0 + bw + 8; wy1 = cy; wy2 = cy
+            } else {
+                int cx = x0 + (int) (bw * frac)
+                int row = rows > 1 ? i % 2 : 0
+                int slot = rows > 1 ? (int) Math.floor(bw / (double) (n + 1)) * 2 - 6 : (int) Math.floor(bw / (double) (n + 1)) - 6
+                if (pw > slot) { pw = Math.max(40, slot); label = cutLabel(w.name as String, pw) }
+                rx = cx - (int) (pw / 2)
+                ry = side == 0 ? y0 - 30 - row * 24 : y0 + bh + 10 + row * 24
+                wx1 = cx; wx2 = cx
+                wy1 = side == 0 ? ry + 20 : y0 + bh; wy2 = side == 0 ? y0 : ry
+            }
+            sb.append("<line x1='${wx1}' y1='${wy1}' x2='${wx2}' y2='${wy2}' stroke='#557'/>")
+            sb.append("<rect x='${rx}' y='${ry}' width='${pw}' height='20' rx='4' fill='${fill}' stroke='#557'/>")
+            sb.append("<text x='${rx + (int) (pw / 2)}' y='${ry + 14}' text-anchor='middle'>${htmlEscape(label)}</text>")
         }
     }
     sb.append("</svg>")
     return sb.toString()
+}
+
+@Field static final int MAX_LABEL = 32
+
+String labelText(String name) { String s = name ?: ""; s.length() <= MAX_LABEL ? s : s.substring(0, MAX_LABEL - 3) + "..." }
+/** Label box width for a name at 12px, capped at MAX_LABEL characters. */
+int labelWidth(String name) { (int) Math.round(Math.min((name ?: "").length(), MAX_LABEL) * 6.8d + 14) }
+/** The name, cut with "..." only if it does not fit the given box width. */
+String cutLabel(String name, int width) {
+    String s = name ?: ""
+    // The inverse of labelWidth, rounded the same way, so a box sized for a name always fits it.
+    int fit = Math.max(3, (int) Math.round((width - 14) / 6.8d))
+    return s.length() <= fit ? s : s.substring(0, Math.max(1, fit - 3)) + "..."
+}
+/** Top and bottom walls: one row of labels if they fit side by side, else two staggered rows. */
+int rowsNeeded(List list, int bw) {
+    if (!list) return 0
+    int slot = (int) Math.floor(bw / (double) (list.size() + 1)) - 6
+    return list.every { labelWidth(it.name as String) <= slot } ? 1 : 2
 }
 
 // =====================================================================================
@@ -1013,7 +1051,25 @@ int wizStep() { Math.max(1, Math.min(WIZ_STEPS.size(), (state.wizStep ?: 1) as i
 /** A window name from a shade name: "Kitchen West Shade" -> "Kitchen West". */
 String windowNameFromShade(String shade) {
     String n = (shade ?: "").trim().replaceAll(/(?i)\s+shade$/, "")
-    return n ?: (shade ?: "Window")
+    // The window is named for the place, not the shade type: drop BO, Blackout, Sheer, Shear, Shr.
+    String place = n.replaceAll(/(?i)\b(bo|shr)(?=\d)/, "").replaceAll(/(?i)\b(bo|blackout|sheer|shear|shr)\b/, "").replaceAll(/\s+/, " ").trim()
+    return place ?: (n ?: (shade ?: "Window"))
+}
+
+/** 0.3.0 named windows "<shade name> minus Shade"; rename those (and only those) to the place name. */
+def renameAutoNamedWindows() {
+    if (state.renamed031) return
+    ((state.windows ?: []) as List).each { def wid ->
+        String name = settings["w${wid}_name"] as String
+        [settings["w${wid}_blackout"], settings["w${wid}_sheer"]].findAll { it }.each { def devId ->
+            def dev = shadeById(devId as String)
+            if (!dev || !name) return
+            String old = (dev.displayName as String).trim().replaceAll(/(?i)\s+shade$/, "")
+            String now = windowNameFromShade(dev.displayName as String)
+            if (name == old && now != old) { app.updateSetting("w${wid}_name", [type: "text", value: now]); name = now }
+        }
+    }
+    state.renamed031 = true
 }
 
 /** Shades chosen in Settings that are on no window, sorted naturally. */

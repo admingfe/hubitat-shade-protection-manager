@@ -608,9 +608,14 @@ def wizSetup = { app ->
     app.initialize(); app.persist()
 }
 
-test("window name comes from the shade name without a trailing Shade") { app ->
+test("window name is the place: the shade name without Shade, BO, Blackout, Sheer or Shear") { app ->
     assert app.windowNameFromShade("Kitchen West Shade") == "Kitchen West"
-    assert app.windowNameFromShade("Upstairs West BO1") == "Upstairs West BO1"
+    assert app.windowNameFromShade("Upstairs West BO1") == "Upstairs West 1"
+    assert app.windowNameFromShade("Master Bedroom BO 1 Shade") == "Master Bedroom 1"
+    assert app.windowNameFromShade("Master Bedroom Shear 1 Shade") == "Master Bedroom 1"
+    assert app.windowNameFromShade("Master Bathroom Shear Shade") == "Master Bathroom"
+    assert app.windowNameFromShade("Master Bedroom Door Shade") == "Master Bedroom Door"
+    assert app.windowNameFromShade("Boston Room Shade") == "Boston Room"   // only whole words
     assert app.windowNameFromShade("Shade") == "Shade"
 }
 
@@ -636,9 +641,9 @@ test("quick setup: one window per free shade, on its floor with the floor's size
     assert ws.size() == 4
     Map k = ws.find { it.name == "Kitchen West" }
     assert k.floor == "1" && k.size == "1" && k.blackoutId == "31" && !k.sheerId
-    Map s = ws.find { it.name == "Bedroom Shear 1" }
+    Map s = ws.find { it.sheerId == "32" }
     assert s.sheerId == "32" && !s.blackoutId
-    Map u = ws.find { it.name == "Upstairs West BO1" }
+    Map u = ws.find { it.name == "Upstairs West 1" }
     assert u.floor == "2" && u.size == "2" && u.blackoutId == "34"
     assert !app.settings.containsKey("wiz_floor_34")
     app.appButtonHandler("btnWizCreate"); app.persist()          // nothing left to add
@@ -684,6 +689,50 @@ test("a fresh install opens on quick setup") { app ->
     app.clock = at(2027, 6, 21, 12, 0)
     app.mainPage([:])
     assert app.rendered.contains("page:setupPage")
+}
+
+// ------------------------------------------------------------------------------------
+// 0.3.1: readable floor drawing, place names
+// ------------------------------------------------------------------------------------
+
+Map envClear = [depth: 1.0d, heatFactor: 0.5d, hot: false, cloudy: false]
+Map night = [az: 0.0d, alt: -10.0d]
+
+test("side-wall labels show full names, outside the box, without overlapping") { app ->
+    List ws = (1..6).collect { [name: "Master Bedroom ${it}".toString(), facing: 270.0d, blackoutId: "1", sill: 24.0d, head: 96.0d] }
+    String svg = app.floorSvg(ws, night, envClear)
+    (1..6).each { assert svg.contains(">Master Bedroom ${it}<") }
+    assert !svg.contains("...")
+}
+
+test("names are never cut when their box was sized for them (rounding)") { app ->
+    List ws = ["Living Room West 1", "Master Bedroom Door", "Kitchen West"].collect { [name: it, facing: 270.0d, blackoutId: "1", sill: 24.0d, head: 96.0d] } +
+              ["Kitchen North", "Rec North"].collect { [name: it, facing: 0.0d, blackoutId: "1", sill: 24.0d, head: 96.0d] }
+    String svg = app.floorSvg(ws, night, envClear)
+    ["Living Room West 1", "Master Bedroom Door", "Kitchen West", "Kitchen North", "Rec North"].each { assert svg.contains(">${it}<") }
+    (1..40).each { int n -> String s = "x" * n; assert app.labelText(s) == (n <= 32 ? s : app.labelText(s)) }
+}
+
+test("crowded top wall staggers into two rows; only very long names are cut") { app ->
+    List ws = (1..5).collect { [name: "Living Room North ${it}".toString(), facing: 0.0d, blackoutId: "1", sill: 24.0d, head: 96.0d] }
+    String svg = app.floorSvg(ws, night, envClear)
+    List boxes = (svg =~ /<rect x='(-?\d+)' y='(-?\d+)' width='(\d+)' height='20'/).collect { [x: it[1] as int, y: it[2] as int, w: it[3] as int] }
+    assert boxes.size() == 5 && boxes.collect { it.y }.unique().size() == 2
+    boxes.each { a -> boxes.each { b -> if (!a.is(b) && a.y == b.y) assert a.x + a.w <= b.x || b.x + b.w <= a.x } }
+    assert boxes.every { it.x >= 0 }
+}
+
+test("0.3.0 auto names become place names; names the owner typed stay") { app ->
+    app.settings.shades = [new FakeShade(id: "41", displayName: "Master Bedroom BO 2 Shade"), new FakeShade(id: "42", displayName: "Kitchen North Shade")]
+    app.state.windows = ["1", "2"]
+    app.state.floors = ["1"]; app.state.sizes = ["1"]; app.state.migrated02 = true
+    app.settings.w1_name = "Master Bedroom BO 2"; app.settings.w1_blackout = "41"; app.settings.w1_wall = "0"
+    app.settings.w2_name = "Breakfast nook"; app.settings.w2_blackout = "42"; app.settings.w2_wall = "1"
+    app.state.initVersion = "0.3.0"
+    app.clock = at(2027, 6, 21, 12, 0)
+    app.mainPage([:])
+    assert app.settings.w1_name == "Master Bedroom 2"
+    assert app.settings.w2_name == "Breakfast nook"
 }
 
 failures.each { println it }
