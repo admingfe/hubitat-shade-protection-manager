@@ -1,0 +1,2 @@
+- [reference_groovy_named_ctor_calls_setters](reference_groovy_named_ctor_calls_setters.md) - A test fake with field `position` and a `setPosition` command: named-arg construction calls the command
+- Hubitat page lessons (href params, redraws, button before values) are in ..\hubitat-advanced-lockcodemanager\.claude-memory and apply here too.

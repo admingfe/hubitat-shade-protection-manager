@@ -1,0 +1,11 @@
+#!/bin/sh
+# Run the app's tests before every commit; a failing test blocks the commit.
+# Activated by scripts/bootstrap.ps1 (core.hooksPath = scripts/git-hooks).
+echo "Running tests..."
+out=$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test.ps1 2>&1)
+code=$?
+printf '%s\n' "$out" | grep -v "^WARNING"
+if [ $code -ne 0 ]; then
+    echo "Tests failed - commit aborted."
+    exit 1
+fi

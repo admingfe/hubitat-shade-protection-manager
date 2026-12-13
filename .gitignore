@@ -1,0 +1,7 @@
+# Hub credentials, only needed if hub login is turned on. Never commit.
+local.env
+*.env
+# Editor and OS noise
+.vscode/
+.idea/
+Thumbs.db
