@@ -23,7 +23,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.7.0"
+@Field static final String APP_VERSION = "0.7.1"
 @Field static final int MAX_LOG = 100
 @Field static final int OWN_TOLERANCE = 5          // percent: a shade within this of where we put it is still ours
 @Field static final long SETTLE_MS = 3L * 60000L   // a shade has this long to reach a commanded position
@@ -1208,30 +1208,46 @@ def planPage(params = null) {
             List ws = windowsSorted().findAll { it.facing != null && (it.blackoutId || it.sheerId) }
             if (!ws) { paragraph "Add a window with a wall and a shade first."; return }
             paragraph planTable(ws, day, zone, ll, [depth: homeDepth(), heatFactor: heatFactor(), hot: false, cloudy: false, blackoutFloor: blackoutFloor()])
-            paragraph "B = blackout, S = sheer, as percent open (100 = open, 0 = closed). A dash means no sun on that glass. Assumes a clear day that is not hot."
+            paragraph "<span style='font-size:85%;opacity:.75'>Each icon is a shade at its planned position: the filled part is closed (blackout dark, sheer light). Orange cells have sun on the glass; empty cells have none. Hold a cell for the percentages. Assumes a clear day that is not hot.</span>"
         }
     }
 }
 
+/**
+ * The day's plan as a grid: one row per window, grouped by room, and one column per hour that has
+ * sun on some glass. Each cell shows a shade icon per shade at the planned position (same icons as
+ * the overview); an empty cell means no sun on that glass.
+ */
 String planTable(List ws, LocalDate day, ZoneId zone, Map ll, Map env) {
-    StringBuilder sb = new StringBuilder("<table style='border-collapse:collapse;font-size:90%'><tr><th style='text-align:left;padding:2px 8px'>Time</th>")
-    ws.each { sb.append("<th style='padding:2px 8px'>${htmlEscape(it.name as String)}</th>") }
-    sb.append("</tr>")
-    (5..20).each { int h ->
+    List hours = []
+    (4..21).each { int h ->
         long ms = ZonedDateTime.of(day.year, day.monthValue, day.dayOfMonth, h, 0, 0, 0, zone).toInstant().toEpochMilli()
         Map sun = sunPosition(ll.lat as double, ll.lon as double, ms)
         if ((sun.alt as double) <= 0) return
-        sb.append("<tr><td style='padding:2px 8px'>${Instant.ofEpochMilli(ms).atZone(zone).format(DateTimeFormatter.ofPattern('h a'))}</td>")
-        ws.each { Map w ->
-            Map plan = planWindow(w, sun, env)
-            String cell = "-"
-            if (plan.onGlass) {
-                List c = []
-                if (w.blackoutId) c << "B ${plan.blackout}"
-                if (w.sheerId) c << "S ${plan.sheer}"
-                cell = c.join(" / ")
-            }
-            sb.append("<td style='text-align:center;padding:2px 8px'>${cell}</td>")
+        hours << [h: h, ms: ms, sun: sun, plans: ws.collect { planWindow(it as Map, sun, env) }]
+    }
+    List lit = hours.findAll { hr -> (hr.plans as List).any { it.onGlass } }
+    if (lit) hours = hours.findAll { (it.h as int) >= (lit[0].h as int) && (it.h as int) <= (lit[-1].h as int) }
+    String td = "padding:3px 4px;text-align:center;border-bottom:1px solid #8883"
+    StringBuilder sb = new StringBuilder("<table style='border-collapse:collapse;font-size:85%;white-space:nowrap'><tr><th></th>")
+    hours.each { hr -> sb.append("<th style='padding:3px 4px;font-weight:normal;opacity:.75'>${Instant.ofEpochMilli(hr.ms as long).atZone(zone).format(DateTimeFormatter.ofPattern('ha')).toLowerCase()}</th>") }
+    sb.append("</tr>")
+    String group = null
+    ws.eachWithIndex { Map w, int i ->
+        String rn = w.room ? roomName(w.room as String) : null
+        String g = (floorIds().contains(w.floor) ? floorName(w.floor as String) : "No floor") + (rn ? ": ${rn}" : "")
+        if (g != group) {
+            group = g
+            sb.append("<tr><td colspan='${hours.size() + 1}' style='padding:10px 4px 2px;font-weight:bold'>${htmlEscape(g)}</td></tr>")
+        }
+        sb.append("<tr><td style='padding:3px 8px 3px 4px;border-bottom:1px solid #8883'>${htmlEscape(rn ? shortLabel(w.name as String, rn) : w.name as String)}</td>")
+        hours.each { hr ->
+            Map plan = (hr.plans as List)[i] as Map
+            if (!plan.onGlass) { sb.append("<td style='${td}'></td>"); return }
+            List icons = [], tip = []
+            if (w.blackoutId) { icons << shadeIcon(plan.blackout as Integer, null, "blackout"); tip << "blackout ${plan.blackout}%" }
+            if (w.sheerId) { icons << shadeIcon(plan.sheer as Integer, null, "sheer"); tip << "sheer ${plan.sheer}%" }
+            sb.append("<td title='${tip.join(', ')} open' style='${td};background:rgba(240,160,32,.16)'>${icons.join('')}</td>")
         }
         sb.append("</tr>")
     }
