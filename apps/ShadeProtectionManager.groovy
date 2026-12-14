@@ -23,7 +23,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.7.1"
+@Field static final String APP_VERSION = "0.7.2"
 @Field static final int MAX_LOG = 100
 @Field static final int OWN_TOLERANCE = 5          // percent: a shade within this of where we put it is still ours
 @Field static final long SETTLE_MS = 3L * 60000L   // a shade has this long to reach a commanded position
@@ -1229,8 +1229,12 @@ String planTable(List ws, LocalDate day, ZoneId zone, Map ll, Map env) {
     List lit = hours.findAll { hr -> (hr.plans as List).any { it.onGlass } }
     if (lit) hours = hours.findAll { (it.h as int) >= (lit[0].h as int) && (it.h as int) <= (lit[-1].h as int) }
     String td = "padding:3px 4px;text-align:center;border-bottom:1px solid #8883"
-    StringBuilder sb = new StringBuilder("<table style='border-collapse:collapse;font-size:85%;white-space:nowrap'><tr><th></th>")
-    hours.each { hr -> sb.append("<th style='padding:3px 4px;font-weight:normal;opacity:.75'>${Instant.ofEpochMilli(hr.ms as long).atZone(zone).format(DateTimeFormatter.ofPattern('ha')).toLowerCase()}</th>") }
+    // Hour labels stay at the top while the rows scroll (sticky header cells need their own background).
+    String sticky = "position:sticky;top:0;z-index:2;background:var(--surface-a,#fff)"
+    // The hub's page card has overflow:hidden, which stops sticky from working; clip looks the same
+    // but lets the header stick. The style goes away with this page.
+    StringBuilder sb = new StringBuilder("<style>.app-ui-container{overflow:clip}</style><table style='border-collapse:separate;border-spacing:0;font-size:85%;white-space:nowrap'><tr><th style='${sticky}'></th>")
+    hours.each { hr -> sb.append("<th style='padding:3px 4px;font-weight:normal;${sticky}'>${Instant.ofEpochMilli(hr.ms as long).atZone(zone).format(DateTimeFormatter.ofPattern('ha')).toLowerCase()}</th>") }
     sb.append("</tr>")
     String group = null
     ws.eachWithIndex { Map w, int i ->

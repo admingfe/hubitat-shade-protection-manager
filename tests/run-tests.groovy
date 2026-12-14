@@ -418,9 +418,10 @@ test("plan page shows a table for the chosen date") { app ->
     setup(app, false)
     app.appButtonHandler("btnPlan_06-21")
     app.rendered.clear(); app.planPage([:])
-    String table = app.rendered.find { it.startsWith("<table") }
+    String table = app.rendered.find { it.contains("<table") }
     assert table && table.contains("West window") && table.contains("<svg") && table.contains("blackout ")
     assert table.contains("5pm") && !table.contains("5am")        // only the hours with sun on some glass
+    assert table.contains("position:sticky")                      // hour labels stay at the top
 }
 
 test("remove a window clears its settings") { app ->
