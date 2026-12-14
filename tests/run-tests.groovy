@@ -1079,6 +1079,18 @@ test("0.7: status line says paused, the time, the sun, and the next opening") { 
     assert line.contains("Paused") && !line.contains("opens before sunset")
 }
 
+test("0.7.3: a plan row with no sun all day says so in one line") { app ->
+    setup(app, false)
+    app.settings.w1_wall = "1"                                  // north wall
+    app.appButtonHandler("btnPlan_12-21")
+    app.rendered.clear(); app.planPage([:])
+    String table = app.rendered.find { it.contains("<table") }
+    assert table && table.contains("No direct sun today")
+    app.settings.w1_wall = "0"                                  // west: sun in the afternoon
+    app.rendered.clear(); app.planPage([:])
+    assert !app.rendered.find { it.contains("<table") }.contains("No direct sun today")
+}
+
 failures.each { println it }
 println "${passed} passed, ${failures.size()} failed"
 if (failures) System.exit(1)

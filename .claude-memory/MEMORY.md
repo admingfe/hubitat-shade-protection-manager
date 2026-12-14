@@ -6,3 +6,4 @@
 - [reference_hub_devices_list_positions](reference_hub_devices_list_positions.md) - live shade positions and hub rooms from /hub2/devicesList in one call
 - [project_external_closes_starve_app](project_external_closes_starve_app.md) - a night close by something else leaves the app idle all day (ownership rule)
 - [reference_hubitat_sticky_header](reference_hubitat_sticky_header.md) - sticky headers in app pages need .app-ui-container{overflow:clip}
+- [project_depth_one_foot_by_choice](project_depth_one_foot_by_choice.md) - live house depth is 1 ft on purpose; do not reset to 4

@@ -23,7 +23,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.7.2"
+@Field static final String APP_VERSION = "0.7.3"
 @Field static final int MAX_LOG = 100
 @Field static final int OWN_TOLERANCE = 5          // percent: a shade within this of where we put it is still ours
 @Field static final long SETTLE_MS = 3L * 60000L   // a shade has this long to reach a commanded position
@@ -1245,6 +1245,10 @@ String planTable(List ws, LocalDate day, ZoneId zone, Map ll, Map env) {
             sb.append("<tr><td colspan='${hours.size() + 1}' style='padding:10px 4px 2px;font-weight:bold'>${htmlEscape(g)}</td></tr>")
         }
         sb.append("<tr><td style='padding:3px 8px 3px 4px;border-bottom:1px solid #8883'>${htmlEscape(rn ? shortLabel(w.name as String, rn) : w.name as String)}</td>")
+        if (!hours.any { hr -> ((hr.plans as List)[i] as Map).onGlass }) {
+            sb.append("<td colspan='${Math.max(1, hours.size())}' style='${td};text-align:left;font-size:90%;opacity:.6'>No direct sun today - left as is</td></tr>")
+            return
+        }
         hours.each { hr ->
             Map plan = (hr.plans as List)[i] as Map
             if (!plan.onGlass) { sb.append("<td style='${td}'></td>"); return }
