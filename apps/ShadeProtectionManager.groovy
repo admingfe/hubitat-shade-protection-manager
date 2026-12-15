@@ -23,7 +23,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.7.3"
+@Field static final String APP_VERSION = "0.7.4"
 @Field static final int MAX_LOG = 100
 @Field static final int OWN_TOLERANCE = 5          // percent: a shade within this of where we put it is still ours
 @Field static final long SETTLE_MS = 3L * 60000L   // a shade has this long to reach a commanded position
@@ -759,7 +759,7 @@ def setNotice(String text, boolean error) { state.notice = [text: text, error: e
 def noticeSection() {
     Map n = state.notice as Map
     if (!n || now() - ((n.at ?: 0) as long) >= 15000L) return
-    String style = n.error ? "background:#fde8e8;border-left:4px solid #b00;color:#b00" : "background:#e3f5e3;border-left:4px solid #2e7d32"
+    String style = n.error ? "background:rgba(229,57,53,0.18);border-left:4px solid #e53935;color:#e53935" : "background:rgba(46,125,50,0.2);border-left:4px solid #2e7d32"
     section { paragraph "<div style='${style};padding:6px 10px'><b>${htmlEscape(n.text as String)}</b></div>" }
 }
 
@@ -799,10 +799,10 @@ String windowSummary(Map w, Map sun, Map env) {
     List where = []
     String wt = wallText(w)
     String st = sizeText(w)
-    where << (wt ?: "<span style='color:#b00'>Needs a wall</span>")
-    where << (st ?: "<span style='color:#b00'>Needs a size</span>")
+    where << (wt ?: "<span style='color:#e53935'>Needs a wall</span>")
+    where << (st ?: "<span style='color:#e53935'>Needs a size</span>")
     lines << where.join(" - ")
-    if (!w.blackoutId && !w.sheerId) lines << "<span style='color:#b00'>No shades</span>"
+    if (!w.blackoutId && !w.sheerId) lines << "<span style='color:#e53935'>No shades</span>"
     else {
         List sh = []
         if (w.blackoutId) sh << "Blackout: ${htmlEscape(shadeName(w.blackoutId as String) ?: 'missing')}"
@@ -921,7 +921,7 @@ def mainPage(params = null) {
         Map sun = sunNow()
         Map env = envNow()
         section {
-            if (!ll) paragraph "<span style='color:#b00'>The hub has no location. Set it in Settings > Location and Mode, then come back.</span>"
+            if (!ll) paragraph "<span style='color:#e53935'>The hub has no location. Set it in Settings > Location and Mode, then come back.</span>"
             paragraph statusLine(ll, sun)
         }
         List ws = windowsSorted()
@@ -965,7 +965,7 @@ String statusLine(Map ll, Map sun) {
     String t = Instant.ofEpochMilli(now()).atZone(hubZone()).format(DateTimeFormatter.ofPattern("h:mm a"))
     if (!modeAllowed()) {
         List am = settings.activeModes instanceof Collection ? (settings.activeModes as List) : [settings.activeModes]
-        parts << "<span style='color:#b00'><b>Paused</b>: mode is ${htmlEscape(location.mode as String)} (moves only in ${htmlEscape(am.join(', '))})</span>"
+        parts << "<span style='color:#e53935'><b>Paused</b>: mode is ${htmlEscape(location.mode as String)} (moves only in ${htmlEscape(am.join(', '))})</span>"
     } else parts << "<b>Active</b>" + (location.mode ? " (${htmlEscape(location.mode as String)})" : "")
     parts << t
     if (ll) parts << ((sun.alt as double) > 0 ? "sun ${compassName(sun.az as double)} ${Math.round(sun.az as double)}, ${Math.round(sun.alt as double)}&deg; up" : "sun down")
@@ -1012,8 +1012,8 @@ String windowChip(Map w, String label, Map sun, Map env) {
         if (h != null && h > now()) holdTo = holdTo == null ? h : Math.max(holdTo, h)
     }
     List badges = []
-    if (w.facing == null) badges << "<span style='color:#b00'>needs a wall</span>"
-    if (!icons) badges << "<span style='color:#b00'>no shades</span>"
+    if (w.facing == null) badges << "<span style='color:#e53935'>needs a wall</span>"
+    if (!icons) badges << "<span style='color:#e53935'>no shades</span>"
     if (holdTo) badges << "held to ${Instant.ofEpochMilli(holdTo).atZone(hubZone()).format(DateTimeFormatter.ofPattern('h:mm a'))}"
     if (!w.auto) badges << "preview"
     String style = "display:inline-block;margin:3px 8px 3px 0;padding:3px 7px;border-radius:7px;white-space:nowrap;" +

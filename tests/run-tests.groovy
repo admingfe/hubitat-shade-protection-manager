@@ -1091,6 +1091,15 @@ test("0.7.3: a plan row with no sun all day says so in one line") { app ->
     assert !app.rendered.find { it.contains("<table") }.contains("No direct sun today")
 }
 
+
+test("pages read in the hub's dark theme: no opaque light backgrounds, no dark red text") { app ->
+    // The dark theme draws text white, so a pale background made it unreadable, and #b00 text is
+    // too dark on the dark page (seen in Battery Monitor, 2026-12-14). Use rgba tints and #e53935.
+    String src = new File(args[0]).getText("UTF-8")
+    assert !(src =~ /background(-color)?:\s*#/)
+    ["#fde8e8", "#e3f5e3", "#d9f2d9", "#c8c8c8", "color:#b00", "solid #b00"].each { assert !src.contains(it) }
+}
+
 failures.each { println it }
 println "${passed} passed, ${failures.size()} failed"
 if (failures) System.exit(1)
