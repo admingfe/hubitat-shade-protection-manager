@@ -80,7 +80,11 @@ class FakeShade {
     String displayName
     int pos = 100                // the device's position attribute; Hubitat standard: 100 = open
     List commands = []
-    def currentValue(String attr) { attr == "position" ? pos : null }
+    String ws = null              // windowShade attribute; null = not reported
+    int refreshes = 0
+    Closure onRefresh = null      // what the real shade reports back when asked
+    def currentValue(String attr) { attr == "position" ? pos : (attr == "windowShade" ? ws : null) }
+    def refresh() { refreshes++; if (onRefresh) onRefresh.call(this) }
     // Not a property setter: the field is "pos", so named-argument construction cannot call it.
     def setPosition(def p) { commands << (p as int); pos = p as int }
 }
@@ -1098,6 +1102,34 @@ test("pages read in the hub's dark theme: no opaque light backgrounds, no dark r
     String src = new File(args[0]).getText("UTF-8")
     assert !(src =~ /background(-color)?:\s*#/)
     ["#fde8e8", "#e3f5e3", "#d9f2d9", "#c8c8c8", "color:#b00", "solid #b00"].each { assert !src.contains(it) }
+}
+
+test("0.7.5: a shade stuck saying opening is asked for its real position, then protected without a hold") { app ->
+    Map d = setup(app, true)                                   // 5 PM June: both lowered and owned
+    d.s.commands.clear(); d.b.commands.clear()
+    app.state.own = [:]; app.state.seen = [:]
+    d.s.pos = 0; d.s.ws = "opening"                            // a rule opened it, but the report never came back
+    d.s.onRefresh = { sh -> sh.pos = 100; sh.ws = "open" }
+    app.clock = app.clock + 60000L; app.tick(); app.persist()
+    assert d.s.refreshes == 0 && d.s.commands == []            // could still be moving
+    app.clock = app.clock + 15 * 60000L; app.tick(); app.persist()
+    assert d.s.refreshes == 1 && d.s.commands == []
+    assert app.state.log.any { it.msg.contains("still says opening") }
+    assert app.scheduled.any { it.handler == "tick" && it.at != null }   // looks again soon, not in 15 minutes
+    app.clock = app.clock + 60000L; app.tick(); app.persist()
+    assert d.s.commands == [0]                                 // lowered to the plan
+    assert !app.state.log.any { it.msg.contains("sheer moved by hand") }
+}
+
+test("0.7.5: a shade that finishes moving between looks is never refreshed") { app ->
+    Map d = setup(app, true)
+    d.s.ws = "closing"
+    app.clock = app.clock + 60000L; app.tick(); app.persist()
+    d.s.ws = "closed"
+    app.clock = app.clock + 15 * 60000L; app.tick(); app.persist()
+    d.s.ws = "closing"                                         // a new, separate move
+    app.clock = app.clock + 15 * 60000L; app.tick(); app.persist()
+    assert d.s.refreshes == 0
 }
 
 failures.each { println it }

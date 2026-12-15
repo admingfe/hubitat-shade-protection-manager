@@ -23,7 +23,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
-@Field static final String APP_VERSION = "0.7.4"
+@Field static final String APP_VERSION = "0.7.5"
 @Field static final int MAX_LOG = 100
 @Field static final int OWN_TOLERANCE = 5          // percent: a shade within this of where we put it is still ours
 @Field static final long SETTLE_MS = 3L * 60000L   // a shade has this long to reach a commanded position
@@ -368,6 +368,8 @@ def tick() {
     Map own = state.own ?: [:]
     Map hold = state.hold ?: [:]
     Map seen = state.seen ?: [:]
+    Map moving = state.moving ?: [:]
+    boolean lookAgain = false
     windowsList().each { Map w ->
         if (w.facing == null) return       // no wall yet: its direction is unknown, so never move it
         Map plan = planWindow(w, sun, env)
@@ -376,6 +378,22 @@ def tick() {
             if (!devId) return
             def dev = shadeById(devId)
             if (!dev) return
+            // A shade that still says opening or closing has no trustworthy position. If it has said so
+            // for longer than any move takes, its final report was lost: ask it, and look again soon.
+            String ws = dev.currentValue("windowShade") as String
+            if (ws == "opening" || ws == "closing") {
+                long since = (moving[devId] ?: (stateDateMs(dev, "windowShade") ?: t)) as long
+                moving[devId] = since
+                if (t - since >= SETTLE_MS) {
+                    try { dev.refresh() } catch (e) { log.warn "${w.name} ${row[1]}: refresh failed: ${e}" }
+                    moving.remove(devId)
+                    seen.remove(devId)          // the real position is news, not a hand move
+                    lookAgain = true
+                    addLog(w.name as String, "${row[1]} still says ${ws} since ${Instant.ofEpochMilli(since).atZone(hubZone()).format(DateTimeFormatter.ofPattern('h:mm a'))}; asking it where it really is")
+                }
+                return
+            }
+            moving.remove(devId)
             int cur = toOpenPct(dev.currentValue("position"))
             Map o = own[devId] as Map
             if (movedByHand(o, cur, t)) {
@@ -403,6 +421,13 @@ def tick() {
     state.own = own
     state.hold = hold
     state.seen = seen
+    state.moving = moving
+    if (lookAgain) runIn(60, "tick")
+}
+
+/** When a device attribute last changed, if the hub says; null when it cannot. */
+Long stateDateMs(def dev, String attr) {
+    try { def st = dev.currentState(attr); return st?.date ? (st.date as Date).time : null } catch (e) { return null }
 }
 
 /**

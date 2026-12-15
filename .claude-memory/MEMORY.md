@@ -7,3 +7,4 @@
 - [project_external_closes_starve_app](project_external_closes_starve_app.md) - a night close by something else leaves the app idle all day (ownership rule)
 - [reference_hubitat_sticky_header](reference_hubitat_sticky_header.md) - sticky headers in app pages need .app-ui-container{overflow:clip}
 - [project_depth_one_foot_by_choice](project_depth_one_foot_by_choice.md) - live house depth is 1 ft on purpose; do not reset to 4
+- [reference_lutron_lost_final_report](reference_lutron_lost_final_report.md) - shade stuck "opening" with a stale position; the app refreshes it
