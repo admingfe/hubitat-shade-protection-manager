@@ -4,8 +4,8 @@
 
 ```powershell
 gh auth login   # once per machine, as admingfe; then: gh auth switch -u jonathan-c213
-gh repo clone admingfe/hubitat-shade-protection-manager C:\github_repos\gfe\hubitat-shade-protection-manager
-cd C:\github_repos\gfe\hubitat-shade-protection-manager
+gh repo clone admingfe/hubitat-shade-protection-manager C:\github_repos\gfe\hubitat\hubitat-shade-protection-manager
+cd C:\github_repos\gfe\hubitat\hubitat-shade-protection-manager
 powershell -ExecutionPolicy Bypass -File scripts\bootstrap.ps1
 ```
 
@@ -54,7 +54,7 @@ Add a test for every bug before fixing it.
 
 It talks plain HTTP: the hub has no trusted certificate, and the traffic stays on the local network.
 
-**Hub login:** the hub has security turned on. `deploy.ps1` reads the login from this repo's `local.env` if there is one, otherwise from the lock manager repo's (`..\hubitat-advanced-lockcodemanager\local.env`), so the one hub login lives in one place. Both are gitignored. Format:
+**Hub login:** the hub has security turned on. Every script reads the login from the first `local.env` that has `HUBITAT_USERNAME`: this repo's, then the shared `C:\github_repos\gfe\hubitat\local.env` (the parent folder, one hub login for all four Hubitat repos), then the old `..\hubitat-advanced-lockcodemanager\local.env` on machines not yet moved. All are outside git. Format:
 
 ```
 HUBITAT_USERNAME=...

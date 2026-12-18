@@ -72,7 +72,7 @@ try {
 
     Write-Host "[4/4] Hub credentials..." -ForegroundColor Cyan
     if (Test-Path (Join-Path $repoRoot "local.env")) { Write-Host "local.env: present" }
-    elseif (Test-Path (Join-Path (Split-Path -Parent $repoRoot) "hubitat-advanced-lockcodemanager\local.env")) { Write-Host "local.env: using the lock manager repo's hub login" }
+    elseif (Test-Path (Join-Path (Split-Path -Parent $repoRoot) "local.env")) { Write-Host "local.env: using the shared hub login in ..\local.env" }
     else { Write-Host "local.env: none. Deploy needs the hub login; see docs\development.md" -ForegroundColor Yellow }
 
     Write-Host "=== bootstrap complete ===" -ForegroundColor Green
